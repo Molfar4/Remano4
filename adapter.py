@@ -2,19 +2,38 @@ from datetime import date
 import werkzeug.security
 import datetime
 import json
-
-def ShiftCodeToShiftName(text):
-    form = int(text[-2]) if text[-1] != '1' else 10
-    coef = 1 if date.today().month<=5 else 0
-    grouop= "" if text[-1] == '0' else (' Перша' if text[-1]== '1' else ' Друга') 
-    return  str(form + ( date.today().year-int(text[:4])  ) -coef ) + '-' + text[-3] + grouop
+import re
 
 def ShiftNameToShiftCode(text):
-    year = '2025' if text[:2] == '11' else '2026'
-    form = text[0] if text[0]!='1' else '1'
-    letter = text[2] if text[0]!='1' else text[3]
+    match = re.fullmatch(r'(\d{1,2})-([А-ЯҐЄІЇ])([12])?', text.strip())
+    if not match:
+        raise ValueError(f"Невірний формат назви класу: {text!r}")
+
+    grade = int(match.group(1))
+    letter = match.group(2)
+    group = match.group(3) or '0'
+
+    base = 10 if grade in (10, 11) else grade
+    digit = '1' if grade in (10, 11) else str(grade)
+
+    coef = 1 if date.today().month <= 5 else 0
+    admission_year = date.today().year - grade + base - coef
+
+    return f"{admission_year}{letter}{digit}{group}"
+
+
+def ShiftCodeToShiftName(text):
+    admission_year = int(text[:-3])
+    letter = text[-3]
+    digit = text[-2]
     group = text[-1]
-    return year + letter + form + group
+
+    base = 10 if digit == '1' else int(digit)
+    coef = 1 if date.today().month <= 5 else 0
+    grade = base + (date.today().year - admission_year) - coef
+
+    suffix = '' if group == '0' else group
+    return f"{grade}-{letter}{suffix}"
 
 def GeneratePasswordHash(password):
     return werkzeug.security.generate_password_hash(password)

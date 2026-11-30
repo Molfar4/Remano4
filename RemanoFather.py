@@ -1,7 +1,5 @@
 import asyncio
 import logging
-import sqlite3
-from contextlib import closing
 from typing import Optional
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.fsm.state import State, StatesGroup
@@ -16,6 +14,7 @@ from aiogram.types import (
 
 from adapter import GeneratePasswordHash, ShiftNameToShiftCode
 from dotenv import load_dotenv
+from libsql_client import Client, LibsqlError, Row, create_client
 import os
 
 load_dotenv()
@@ -23,10 +22,12 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN =  api_key = os.getenv("FatherToken")
+DBASE_LINK = os.getenv("DBaseLink")
+DBASE_TOKEN = os.getenv("DBaseToken")
 
 router = Router()
 
-DB_PATH = "DBase.db"
+_db_client: Optional[Client] = None
 
 
 
@@ -44,11 +45,19 @@ class ConfigureAccessFSM(StatesGroup):
     choosing_manager = State()
     choosing_shifts = State()
 
-def get_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.row_factory = sqlite3.Row
-    return conn
+def get_db_client() -> Client:
+    global _db_client
+    if _db_client is None or _db_client.closed:
+        if not DBASE_LINK:
+            raise RuntimeError("DBaseLink is not set in environment")
+        _db_client = create_client(url=DBASE_LINK, auth_token=DBASE_TOKEN)
+    return _db_client
+
+
+def _is_constraint_error(err: LibsqlError) -> bool:
+    code = (err.code or "").upper()
+    msg = str(err).upper()
+    return "CONSTRAINT" in code or "CONSTRAINT" in msg or "UNIQUE" in msg
 
 
 
@@ -59,31 +68,32 @@ class DuplicateManagerError(Exception):
     """Пароль (хеш) або username вже заняті іншим вчителем."""
 
 
-def add_manager(name: str, username: Optional[str], key_hash: str) -> int:
+async def add_manager(name: str, username: Optional[str], key_hash: str) -> int:
     username = username.lstrip("@") if username else None
     try:
-        with closing(get_connection()) as conn, conn:
-            cur = conn.execute(
-                "INSERT INTO managers (name, key_hesh, username) VALUES (?, ?, ?)",
-                (name, key_hash, username),
-            )
-            return cur.lastrowid
-    except sqlite3.IntegrityError as e:
-        raise DuplicateManagerError(str(e)) from e
+        res = await get_db_client().execute(
+            "INSERT INTO managers (name, key_hesh, username) VALUES (?, ?, ?)",
+            (name, key_hash, username),
+        )
+        return res.last_insert_rowid
+    except LibsqlError as e:
+        if _is_constraint_error(e):
+            raise DuplicateManagerError(str(e)) from e
+        raise
 
 
-def get_all_managers() -> list[sqlite3.Row]:
-    with closing(get_connection()) as conn:
-        return conn.execute(
-            "SELECT manager_id, name, username FROM managers ORDER BY name"
-        ).fetchall()
+async def get_all_managers() -> list[Row]:
+    res = await get_db_client().execute(
+        "SELECT manager_id, name, username FROM managers ORDER BY name"
+    )
+    return res.rows
 
 
-def get_manager(manager_id: int) -> Optional[sqlite3.Row]:
-    with closing(get_connection()) as conn:
-        return conn.execute(
-            "SELECT * FROM managers WHERE manager_id = ?", (manager_id,)
-        ).fetchone()
+async def get_manager(manager_id: int) -> Optional[Row]:
+    res = await get_db_client().execute(
+        "SELECT * FROM managers WHERE manager_id = ?", (manager_id,)
+    )
+    return res.rows[0] if res.rows else None
 
 
 # ------------------------------------------------------------------ shifts
@@ -92,58 +102,56 @@ class DuplicateShiftError(Exception):
     """Такой shift_code уже существует."""
 
 
-def add_shift(shift_code: str) -> int:
+async def add_shift(shift_code: str) -> int:
     try:
-        with closing(get_connection()) as conn, conn:
-            cur = conn.execute(
-                "INSERT INTO shifts (shift_code) VALUES (?)", (shift_code,)
-            )
-            return cur.lastrowid
-    except sqlite3.IntegrityError as e:
-        raise DuplicateShiftError(str(e)) from e
+        res = await get_db_client().execute(
+            "INSERT INTO shifts (shift_code) VALUES (?)", (shift_code,)
+        )
+        return res.last_insert_rowid
+    except LibsqlError as e:
+        if _is_constraint_error(e):
+            raise DuplicateShiftError(str(e)) from e
+        raise
 
 
-def get_all_shifts() -> list[sqlite3.Row]:
-    with closing(get_connection()) as conn:
-        return conn.execute(
-            "SELECT shift_id, shift_code FROM shifts ORDER BY shift_code"
-        ).fetchall()
+async def get_all_shifts() -> list[Row]:
+    res = await get_db_client().execute(
+        "SELECT shift_id, shift_code FROM shifts ORDER BY shift_code"
+    )
+    return res.rows
 
 
 # ------------------------------------------------------------ manager_access
 
-def get_manager_shift_ids(manager_id: int) -> set[int]:
-    with closing(get_connection()) as conn:
-        rows = conn.execute(
-            "SELECT shift_id FROM manager_access WHERE manager_id = ?",
-            (manager_id,),
-        ).fetchall()
-    return {row["shift_id"] for row in rows}
+async def get_manager_shift_ids(manager_id: int) -> set[int]:
+    res = await get_db_client().execute(
+        "SELECT shift_id FROM manager_access WHERE manager_id = ?",
+        (manager_id,),
+    )
+    return {row["shift_id"] for row in res.rows}
 
 
-def grant_access(manager_id: int, shift_id: int) -> None:
-    with closing(get_connection()) as conn, conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO manager_access (manager_id, shift_id) VALUES (?, ?)",
-            (manager_id, shift_id),
-        )
+async def grant_access(manager_id: int, shift_id: int) -> None:
+    await get_db_client().execute(
+        "INSERT OR IGNORE INTO manager_access (manager_id, shift_id) VALUES (?, ?)",
+        (manager_id, shift_id),
+    )
 
 
-def revoke_access(manager_id: int, shift_id: int) -> None:
-    with closing(get_connection()) as conn, conn:
-        conn.execute(
-            "DELETE FROM manager_access WHERE manager_id = ? AND shift_id = ?",
-            (manager_id, shift_id),
-        )
+async def revoke_access(manager_id: int, shift_id: int) -> None:
+    await get_db_client().execute(
+        "DELETE FROM manager_access WHERE manager_id = ? AND shift_id = ?",
+        (manager_id, shift_id),
+    )
 
 
-def toggle_access(manager_id: int, shift_id: int) -> bool:
+async def toggle_access(manager_id: int, shift_id: int) -> bool:
     """Переключає доступ видасть True якщо виданий"""
-    current = get_manager_shift_ids(manager_id)
+    current = await get_manager_shift_ids(manager_id)
     if shift_id in current:
-        revoke_access(manager_id, shift_id)
+        await revoke_access(manager_id, shift_id)
         return False
-    grant_access(manager_id, shift_id)
+    await grant_access(manager_id, shift_id)
     return True
 
 
@@ -151,7 +159,7 @@ def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="➕ Додати вчителя", callback_data="menu:add_manager")],
-            [InlineKeyboardButton(text="➕ Добавить клас", callback_data="menu:add_shift")],
+            [InlineKeyboardButton(text="➕ Додати клас", callback_data="menu:add_shift")],
             [InlineKeyboardButton(text="⚙ Налаштувати доступи", callback_data="menu:config_access")],
         ]
     )
@@ -245,7 +253,7 @@ async def add_manager_username(message: Message, state: FSMContext) -> None:
     key_hash = GeneratePasswordHash(password)
 
     try:
-        manager_id = add_manager(name=name, username=username, key_hash=key_hash)
+        manager_id = await add_manager(name=name, username=username, key_hash=key_hash)
     except DuplicateManagerError:
         await message.answer(
             "Помилка: такий пароль чи username уже використовує інший учитель. "
@@ -277,7 +285,7 @@ async def add_shift_name(message: Message, state: FSMContext) -> None:
     shift_code = ShiftNameToShiftCode(shift_name)
 
     try:
-        shift_id = add_shift(shift_code)
+        shift_id = await add_shift(shift_code)
     except DuplicateShiftError:
         await message.answer(
             "Помилка, клас с таки кодом уже існує, виберіть іншу назву.",
@@ -296,7 +304,7 @@ async def add_shift_name(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "menu:config_access")
 async def cb_config_access_start(callback: CallbackQuery, state: FSMContext) -> None:
-    managers = get_all_managers()
+    managers = await get_all_managers()
     if not managers:
         await callback.message.edit_text(
             "Спочатку додайте хоча б одного вчителя.", reply_markup=main_menu_kb()
@@ -315,8 +323,8 @@ async def cb_config_access_start(callback: CallbackQuery, state: FSMContext) -> 
 @router.callback_query(F.data.startswith("cfg:manager:"))
 async def cb_config_access_pick_manager(callback: CallbackQuery, state: FSMContext) -> None:
     manager_id = int(callback.data.split(":")[2])
-    manager = get_manager(manager_id)
-    shifts = get_all_shifts()
+    manager = await get_manager(manager_id)
+    shifts = await get_all_shifts()
 
     if not shifts:
         await callback.message.edit_text(
@@ -326,7 +334,7 @@ async def cb_config_access_pick_manager(callback: CallbackQuery, state: FSMConte
         await callback.answer()
         return
 
-    granted = get_manager_shift_ids(manager_id)
+    granted = await get_manager_shift_ids(manager_id)
     await state.set_state(ConfigureAccessFSM.choosing_shifts)
     await state.update_data(manager_id=manager_id)
 
@@ -347,10 +355,10 @@ async def cb_config_access_toggle(callback: CallbackQuery, state: FSMContext) ->
         return
 
     shift_id = int(callback.data.split(":")[2])
-    toggle_access(manager_id, shift_id)
+    await toggle_access(manager_id, shift_id)
 
-    shifts = get_all_shifts()
-    granted = get_manager_shift_ids(manager_id)
+    shifts = await get_all_shifts()
+    granted = await get_manager_shift_ids(manager_id)
     await callback.message.edit_reply_markup(reply_markup=shifts_toggle_kb(shifts, granted))
     await callback.answer()
 
@@ -365,7 +373,11 @@ async def main() -> None:
     bot = Bot(token=BOT_TOKEN)
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
-    await dp.start_polling(bot)
+    db_client = get_db_client()
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await db_client.close()
 
 
 if __name__ == "__main__":

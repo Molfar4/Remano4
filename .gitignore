@@ -1,2 +1,5 @@
 .venv/
 token.env
+.env
+dump.sql
+import_dump.py
