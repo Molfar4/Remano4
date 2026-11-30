@@ -18,7 +18,7 @@ load_dotenv()
 
 DBASE_LINK = os.getenv("DBaseLink")
 DBASE_TOKEN = os.getenv("DBaseToken")
-TOKEN = os.getenv("StatistToken")
+TOKEN = os.getenv("TOKEN")
 with open ('schedules.json', 'r', encoding='utf-8') as f:
     SCHEDULE_DATA = json.load(f)
 SCHEDULER = AsyncIOScheduler(timezone="Europe/Kyiv")
