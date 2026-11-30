@@ -1,202 +1,245 @@
 import asyncio
-from typing import Optional
-from aiogram import Bot, Dispatcher, types, F
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import json
 import logging
-from aiogram.filters import CommandStart, Command
-import datetime
+import os
+from typing import Optional
+
+from aiohttp import web
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import Command, CommandStart
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from libsql_client import Client, create_client
-import os
-from zoneinfo import ZoneInfo
 
-
-APP_TIMEZONE = ZoneInfo(os.getenv("TZ", "Europe/Kyiv"))
+from adapter import ShiftCodeToShiftName, get_current_shift_window
 
 load_dotenv()
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SCHEDULES_PATH = os.path.join(BASE_DIR, "schedules.json")
+
 DBASE_LINK = os.getenv("DBaseLink")
 DBASE_TOKEN = os.getenv("DBaseToken")
-TOKEN = os.getenv("TOKEN")
-with open ('schedules.json', 'r', encoding='utf-8') as f:
-    SCHEDULE_DATA = json.load(f)
-SCHEDULER = AsyncIOScheduler(timezone="Europe/Kyiv")
-TheTeach = []
+TOKEN = os.getenv("StatistToken")
+TIMEZONE = os.getenv("TZ", "Europe/Kyiv")
 
-bot = Bot(token=TOKEN)
+logger = logging.getLogger(__name__)
+
 dp = Dispatcher()
-
-_db_client: Optional[Client] = None
-
-def get_app_now() -> datetime.datetime:
-    return datetime.datetime.now(APP_TIMEZONE).replace(tzinfo=None)
-
-def get_current_shift_window(now_dt=None):
-    if now_dt is None:
-        now_dt = get_app_now()
-    schedules_path = "/schedules.json"
-    with open(schedules_path, "r", encoding="utf-8") as f:
-            schedules = json.load(f)
-    now_time = now_dt.time()
-    today_date = now_dt.date()
-
-    for item in schedules:
-        start_parts = [int(p) for p in item['start'].split(':')]
-        end_parts = [int(p) for p in item['end'].split(':')]
-        
-        start_time = datetime.time(start_parts[0], start_parts[1])
-        is_midnight_end = (end_parts[0] == 0 or end_parts[0] == 24) and end_parts[1] == 0
-        
-        if is_midnight_end:
-            start_dt = datetime.datetime.combine(today_date, start_time)
-            end_dt = datetime.datetime.combine(today_date + datetime.timedelta(days=1), datetime.time(0, 0))
-            if start_dt <= now_dt < end_dt:
-                return start_dt.strftime('%Y-%m-%d %H:%M:%S'), end_dt.strftime('%Y-%m-%d %H:%M:%S')
-        elif start_parts[0] <= end_parts[0]:
-            end_time = datetime.time(end_parts[0], end_parts[1])
-            start_dt = datetime.datetime.combine(today_date, start_time)
-            end_dt = datetime.datetime.combine(today_date, end_time)
-            if start_dt <= now_dt < end_dt:
-                return start_dt.strftime('%Y-%m-%d %H:%M:%S'), end_dt.strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            end_time = datetime.time(end_parts[0], end_parts[1])
-            if now_time >= start_time:
-                start_dt = datetime.datetime.combine(today_date, start_time)
-                end_dt = datetime.datetime.combine(today_date + datetime.timedelta(days=1), end_time)
-            else:
-                start_dt = datetime.datetime.combine(today_date - datetime.timedelta(days=1), start_time)
-                end_dt = datetime.datetime.combine(today_date, end_time)
-            if start_dt <= now_dt < end_dt:
-                return start_dt.strftime('%Y-%m-%d %H:%M:%S'), end_dt.strftime('%Y-%m-%d %H:%M:%S')
-
-def ShiftCodeToShiftName(text):
-    admission_year = int(text[:-3])
-    letter = text[-3]
-    digit = text[-2]
-    group = text[-1]
-
-    base = 10 if digit == '1' else int(digit)
-    today = get_app_now().date()
-    coef = 1 if today.month <= 5 else 0
-    grade = base + (today.year - admission_year) - coef
-
-    suffix = '' if group == '0' else group
-    return f"{grade}-{letter}{suffix}"
+TheTeach: set[int] = set()
 
 
-def get_db_client() -> Client:
-    global _db_client
-    if _db_client is None or _db_client.closed:
-        if not DBASE_LINK:
-            raise RuntimeError("DBaseLink is not set in environment")
-        _db_client = create_client(url=DBASE_LINK, auth_token=DBASE_TOKEN)
-    return _db_client
+def load_schedule_data() -> list[dict]:
+    with open(SCHEDULES_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
-async def Send_Statistic(chat_code):
-    client = get_db_client()
+def create_db_client() -> Client:
+    if not DBASE_LINK:
+        raise RuntimeError("DBaseLink is not set in environment")
+    return create_client(url=DBASE_LINK, auth_token=DBASE_TOKEN)
 
-    manager_res = await client.execute("SELECT manager_id FROM managers WHERE chat_code = ?", (chat_code,))
-    manager_id = manager_res.rows[0] if manager_res.rows else None
-    if manager_id is None:
+
+async def build_statistic_text(chat_code: int, client: Client) -> str:
+    manager_res = await client.execute(
+        "SELECT manager_id FROM managers WHERE chat_code = ?",
+        (chat_code,),
+    )
+    manager_row = manager_res.rows[0] if manager_res.rows else None
+    if manager_row is None:
         return "Вас нема в Remano4"
-    start_ts, end_ts = get_current_shift_window()
+
+    shift_window = get_current_shift_window()
+    if not shift_window:
+        return "Зараз не час занять за розкладом"
+    start_ts, end_ts = shift_window
+
     records_res = await client.execute(
         "SELECT user_id, shift_id FROM attendance WHERE manager_id = ? AND timestamp >= ? AND timestamp < ?",
-        (manager_id[0], start_ts, end_ts),
+        (manager_row[0], start_ts, end_ts),
     )
     records = records_res.rows
     if not records:
-        return 'Ніхто не прийшов'
-    shift_id = records[0][1]
-    Ті_хто_прийшов = [row[0] for row in records]
+        return "Ніхто не прийшов"
 
-    shift_res = await client.execute("SELECT shift_code FROM shifts WHERE shift_id = ?", (shift_id,))
+    shift_id = records[0][1]
+    present_user_ids = {row[0] for row in records}
+
+    shift_res = await client.execute(
+        "SELECT shift_code FROM shifts WHERE shift_id = ?",
+        (shift_id,),
+    )
+    if not shift_res.rows:
+        return "Клас не знайдено в базі даних"
     shift_name = ShiftCodeToShiftName(shift_res.rows[0][0])
 
-    users_res = await client.execute("SELECT user_id, user_name FROM users WHERE shist_id = ?", (shift_id,))
+    users_res = await client.execute(
+        "SELECT user_id, user_name FROM users WHERE shist_id = ?",
+        (shift_id,),
+    )
     users = users_res.rows
 
-    answer = f"Сьогодні {start_ts[0:11]}\nВ классі {shift_name} на урок з {start_ts[11:16]} - {end_ts[11:16]} прийшли:\n\n"
-    Не_прийшли = []
+    answer = (
+        f"Сьогодні {start_ts[:10]}\n"
+        f"В классі {shift_name} на урок з {start_ts[11:16]} - {end_ts[11:16]} прийшли:\n\n"
+    )
+    absent_users = []
     for user in users:
-        if user[0] in Ті_хто_прийшов:
+        if user[0] in present_user_ids:
             answer += f"✅ {user[1]}\n"
         else:
             answer += f"❌ {user[1]}\n"
-            Не_прийшли.append(user[1])
-    if len(Не_прийшли) > 0:
-        answer += f"\n Із {len(users)} учнів, {len(Не_прийшли)} не прийшли: {Не_прийшли}."
+            absent_users.append(user[1])
+
+    if absent_users:
+        absent_str = ", ".join(absent_users)
+        answer += f"\n Із {len(users)} учнів, {len(absent_users)} не прийшли: {absent_str}."
     else:
         answer += f"\n Всі {len(users)} учнів прийшли на урок."
     return answer
 
 
-async def Get_Usernames():
-    start_ts, end_ts = get_current_shift_window()
-    res = await get_db_client().execute(
-        "SELECT chat_code FROM managers WHERE manager_id IN (SELECT manager_id FROM attendance WHERE timestamp >= ? AND timestamp < ?)",
-        (start_ts, end_ts),
+async def Send_Statistic(chat_code: int, client: Optional[Client] = None) -> str:
+    if client is not None:
+        return await build_statistic_text(chat_code, client)
+    async with create_db_client() as db_client:
+        return await build_statistic_text(chat_code, db_client)
+
+
+async def Get_Usernames(client: Optional[Client] = None):
+    shift_window = get_current_shift_window()
+    if not shift_window:
+        return []
+    start_ts, end_ts = shift_window
+
+    query = (
+        "SELECT chat_code FROM managers "
+        "WHERE chat_code IS NOT NULL "
+        "AND manager_id IN (SELECT manager_id FROM attendance WHERE timestamp >= ? AND timestamp < ?)"
     )
-    return res.rows
+    if client is not None:
+        res = await client.execute(query, (start_ts, end_ts))
+        return res.rows
+
+    async with create_db_client() as db_client:
+        res = await db_client.execute(query, (start_ts, end_ts))
+        return res.rows
 
 
 @dp.message(CommandStart())
 async def start_handler(message: types.Message):
     chat_id = message.chat.id
-    username = message.from_user.username
+    username = message.from_user.username if message.from_user else None
 
     if username:
-        print(username)
-        res = await get_db_client().execute(
-            "UPDATE managers SET chat_code = ? WHERE username = ?",
-            (chat_id, username),
-        )
-        print(username)
+        clean_username = username.lstrip("@")
+        logger.info("Start command from @%s (chat_id=%s)", clean_username, chat_id)
+        async with create_db_client() as client:
+            res = await client.execute(
+                "UPDATE managers SET chat_code = ? WHERE LOWER(username) = LOWER(?)",
+                (chat_id, clean_username),
+            )
         if res.rows_affected == 0:
-            await message.answer('Здається вас не зареєстрували в Remano4')
+            await message.answer("Здається вас не зареєстрували в Remano4")
         else:
-            await message.answer(f"Привіт, @{username}! Ви зареєстровані в remano.")
+            await message.answer(f"Привіт, @{clean_username}! Ви зареєстровані в remano.")
     else:
         await message.answer("Привіт, у вас не відкритий Username")
 
 
-async def SendStatistickForAllOnTheTime(time_str: str):
-    managers = await Get_Usernames()
-    if managers is not None:
-        for manager in managers:
-            if(manager[0] not in TheTeach):
-                stat_text = await Send_Statistic(manager[0])
-                await bot.send_message(chat_id=manager[0], text=f"{stat_text} \nНе забудьте записати в журнал")
-    TheTeach.clear()
+async def SendStatistickForAllOnTheTime(time_str: str, bot: Bot):
+    logger.info("Running scheduled attendance check for %s", time_str)
+    try:
+        async with create_db_client() as client:
+            managers = await Get_Usernames(client=client)
+            for manager in managers:
+                chat_id = manager[0]
+                if not chat_id or chat_id in TheTeach:
+                    continue
+                try:
+                    stat_text = await Send_Statistic(chat_id, client=client)
+                    await bot.send_message(
+                        chat_id=chat_id,
+                        text=f"{stat_text} \nНе забудьте записати в журнал",
+                    )
+                except Exception:
+                    logger.exception("Failed to send scheduled statistic to chat_id=%s", chat_id)
+    finally:
+        TheTeach.clear()
 
 
 @dp.message(Command("list"))
 async def cmd_name(message: types.Message):
-  chat_id = message.chat.id
-  TheTeach.append(chat_id)
-  await message.answer(await Send_Statistic(chat_id))
+    chat_id = message.chat.id
+    TheTeach.add(chat_id)
+    stat_text = await Send_Statistic(chat_id)
+    await message.answer(stat_text)
+
+
+async def health_handler(request: web.Request) -> web.Response:
+    return web.json_response({"status": "ok"})
+
+
+async def start_health_server(port: int) -> web.AppRunner:
+    """Start a minimal HTTP server so Render Web Services pass port & health checks."""
+    web_app = web.Application()
+    web_app.router.add_get("/", health_handler)
+    web_app.router.add_get("/health", health_handler)
+    runner = web.AppRunner(web_app)
+    await runner.setup()
+    site = web.TCPSite(runner, host="0.0.0.0", port=port)
+    await site.start()
+    logger.info("Health server listening on 0.0.0.0:%s", port)
+    return runner
 
 
 async def main():
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
 
-    db_client = get_db_client()
-    for item in SCHEDULE_DATA:
+    if not TOKEN:
+        raise RuntimeError("StatistToken is not set in environment")
+    if not DBASE_LINK:
+        raise RuntimeError("DBaseLink is not set in environment")
+
+    async with create_db_client() as client:
+        await client.execute("SELECT 1")
+    logger.info("Database connection check succeeded")
+
+    bot = Bot(token=TOKEN)
+    schedule_data = load_schedule_data()
+
+    scheduler = AsyncIOScheduler(timezone=TIMEZONE)
+    for item in schedule_data:
         time_str = item["check"]
         hour, minute = map(int, time_str.split(":"))
-        SCHEDULER.add_job(
+        scheduler.add_job(
             SendStatistickForAllOnTheTime,
             trigger="cron",
             hour=hour,
             minute=minute,
-            args=[time_str], )
-    SCHEDULER.start()
+            args=[time_str, bot],
+            misfire_grace_time=120,
+            coalesce=True,
+        )
+    scheduler.start()
+    logger.info("Scheduler started (%s jobs, timezone=%s)", len(schedule_data), TIMEZONE)
+
+    health_runner: Optional[web.AppRunner] = None
+    port_raw = os.getenv("PORT")
+    if port_raw:
+        health_runner = await start_health_server(int(port_raw))
+
     try:
         await dp.start_polling(bot)
     finally:
-        await db_client.close()
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
+        if health_runner is not None:
+            await health_runner.cleanup()
+
 
 if __name__ == "__main__":
     asyncio.run(main())
