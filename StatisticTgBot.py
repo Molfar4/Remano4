@@ -5,10 +5,14 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import json
 import logging
 from aiogram.filters import CommandStart, Command
-from adapter import get_current_shift_window, ShiftCodeToShiftName
+import datetime
 from dotenv import load_dotenv
 from libsql_client import Client, create_client
 import os
+from zoneinfo import ZoneInfo
+
+
+APP_TIMEZONE = ZoneInfo(os.getenv("TZ", "Europe/Kyiv"))
 
 load_dotenv()
 
@@ -24,6 +28,61 @@ bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
 _db_client: Optional[Client] = None
+
+def get_app_now() -> datetime.datetime:
+    return datetime.datetime.now(APP_TIMEZONE).replace(tzinfo=None)
+
+def get_current_shift_window(now_dt=None):
+    if now_dt is None:
+        now_dt = get_app_now()
+    schedules_path = "/schedules.json"
+    with open(schedules_path, "r", encoding="utf-8") as f:
+            schedules = json.load(f)
+    now_time = now_dt.time()
+    today_date = now_dt.date()
+
+    for item in schedules:
+        start_parts = [int(p) for p in item['start'].split(':')]
+        end_parts = [int(p) for p in item['end'].split(':')]
+        
+        start_time = datetime.time(start_parts[0], start_parts[1])
+        is_midnight_end = (end_parts[0] == 0 or end_parts[0] == 24) and end_parts[1] == 0
+        
+        if is_midnight_end:
+            start_dt = datetime.datetime.combine(today_date, start_time)
+            end_dt = datetime.datetime.combine(today_date + datetime.timedelta(days=1), datetime.time(0, 0))
+            if start_dt <= now_dt < end_dt:
+                return start_dt.strftime('%Y-%m-%d %H:%M:%S'), end_dt.strftime('%Y-%m-%d %H:%M:%S')
+        elif start_parts[0] <= end_parts[0]:
+            end_time = datetime.time(end_parts[0], end_parts[1])
+            start_dt = datetime.datetime.combine(today_date, start_time)
+            end_dt = datetime.datetime.combine(today_date, end_time)
+            if start_dt <= now_dt < end_dt:
+                return start_dt.strftime('%Y-%m-%d %H:%M:%S'), end_dt.strftime('%Y-%m-%d %H:%M:%S')
+        else:
+            end_time = datetime.time(end_parts[0], end_parts[1])
+            if now_time >= start_time:
+                start_dt = datetime.datetime.combine(today_date, start_time)
+                end_dt = datetime.datetime.combine(today_date + datetime.timedelta(days=1), end_time)
+            else:
+                start_dt = datetime.datetime.combine(today_date - datetime.timedelta(days=1), start_time)
+                end_dt = datetime.datetime.combine(today_date, end_time)
+            if start_dt <= now_dt < end_dt:
+                return start_dt.strftime('%Y-%m-%d %H:%M:%S'), end_dt.strftime('%Y-%m-%d %H:%M:%S')
+
+def ShiftCodeToShiftName(text):
+    admission_year = int(text[:-3])
+    letter = text[-3]
+    digit = text[-2]
+    group = text[-1]
+
+    base = 10 if digit == '1' else int(digit)
+    today = get_app_now().date()
+    coef = 1 if today.month <= 5 else 0
+    grade = base + (today.year - admission_year) - coef
+
+    suffix = '' if group == '0' else group
+    return f"{grade}-{letter}{suffix}"
 
 
 def get_db_client() -> Client:
