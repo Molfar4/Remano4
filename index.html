@@ -1,0 +1,1929 @@
+<!DOCTYPE html>
+<html lang="ua">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Remano4 — Система контроля відвідування</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+  <style>
+    :root {
+      --color-bg: #0B0C10;
+      --color-surface: #1F2833;
+      --color-text: #C5C6C7;
+      --color-accent-primary: #66FCF1;
+      --color-accent-secondary: #45A29E;
+      --color-error: #FF4D6D;
+      --color-warning: #F4A261;
+      --color-success: #2D6A4F;
+    }
+
+    body.light-theme {
+      --color-bg: #EAECEF;
+      --color-surface: #FFFFFF;
+      --color-text: #1F2833;
+      --color-accent-primary: #0F766E;
+      --color-accent-secondary: #2D6A4F;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: var(--color-bg);
+      color: var(--color-text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      position: relative;
+      transition: background-color 0.3s ease, color 0.3s ease;
+    }
+
+    body.bg-processing {
+      background-color: var(--color-warning) !important;
+    }
+
+    body.bg-success {
+      background-color: var(--color-success) !important;
+    }
+
+    body.bg-error {
+      background-color: var(--color-error) !important;
+    }
+
+    .auth-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      background: rgba(11, 12, 16, 0.85);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      padding: 1rem;
+      transition: opacity 0.3s ease, visibility 0.3s ease;
+    }
+
+    body.light-theme .auth-overlay {
+      background: rgba(234, 236, 239, 0.85);
+    }
+
+    .auth-overlay.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .auth-card {
+      background: var(--color-surface);
+      border: 1px solid rgba(102, 252, 241, 0.25);
+      border-radius: 12px;
+      padding: 2rem;
+      width: 100%;
+      max-width: 440px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6), 0 0 20px rgba(102, 252, 241, 0.1);
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+      animation: modalFadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    body.light-theme .auth-card {
+      border: 1px solid rgba(15, 118, 110, 0.25);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15), 0 0 15px rgba(15, 118, 110, 0.08);
+    }
+
+    @keyframes modalFadeIn {
+      from {
+        opacity: 0;
+        transform: scale(0.95) translateY(-10px);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+      }
+    }
+
+    .auth-header {
+      text-align: center;
+    }
+
+    .auth-title {
+      color: var(--color-accent-primary);
+      font-size: 1.4rem;
+      font-weight: 700;
+      margin-bottom: 0.25rem;
+    }
+
+    .auth-subtitle {
+      color: var(--color-text);
+      font-size: 0.85rem;
+      opacity: 0.8;
+    }
+
+    .auth-form {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .input-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+
+    .input-group label {
+      font-size: 0.85rem;
+      font-weight: 500;
+      color: var(--color-text);
+    }
+
+    .auth-input {
+      width: 100%;
+      height: 40px;
+      background: var(--color-bg);
+      border: 1px solid rgba(197, 198, 199, 0.25);
+      border-radius: 6px;
+      padding: 0.5rem 0.85rem;
+      color: var(--color-text);
+      font-size: 0.95rem;
+      outline: none;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    body.light-theme .auth-input {
+      border-color: rgba(0, 0, 0, 0.15);
+    }
+
+    .auth-input:focus {
+      border-color: var(--color-accent-primary);
+      box-shadow: 0 0 8px rgba(102, 252, 241, 0.3);
+    }
+
+    body.light-theme .auth-input:focus {
+      box-shadow: 0 0 8px rgba(15, 118, 110, 0.3);
+    }
+
+    .auth-error {
+      color: var(--color-error);
+      font-size: 0.85rem;
+      text-align: center;
+      min-height: 1.2rem;
+    }
+
+    .auth-buttons {
+      display: flex;
+      gap: 0.75rem;
+      margin-top: 0.5rem;
+    }
+
+    .auth-btn {
+      flex: 1;
+      height: 40px;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      transition: all 0.2s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+    }
+
+    .auth-btn-primary {
+      background: var(--color-accent-primary);
+      color: var(--color-bg);
+    }
+
+    body.light-theme .auth-btn-primary {
+      color: #FFFFFF;
+    }
+
+    .auth-btn-primary:hover {
+      background: #ffffff;
+      box-shadow: 0 0 12px rgba(102, 252, 241, 0.5);
+    }
+
+    body.light-theme .auth-btn-primary:hover {
+      background: #115E59;
+      box-shadow: 0 0 12px rgba(15, 118, 110, 0.4);
+    }
+
+    .auth-btn-secondary {
+      background: var(--color-accent-secondary);
+      color: var(--color-bg);
+    }
+
+    body.light-theme .auth-btn-secondary {
+      color: #FFFFFF;
+    }
+
+    .auth-btn-secondary:hover {
+      background: var(--color-accent-primary);
+      box-shadow: 0 0 10px rgba(102, 252, 241, 0.3);
+    }
+
+    .app-container {
+      width: 100%;
+      max-width: 800px;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1.5rem;
+      background-color: var(--color-surface);
+      padding: 0.85rem 1.25rem;
+      border-radius: 10px;
+      border: 1px solid rgba(197, 198, 199, 0.15);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+      transition: background-color 0.3s ease, border-color 0.3s ease;
+    }
+
+    body.light-theme .top-bar {
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+    }
+
+    .info-group-left {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      flex: 1;
+      max-width: 280px;
+    }
+
+    .info-field {
+      width: 100%;
+      height: 32px;
+      background: var(--color-bg);
+      border: 1px solid rgba(197, 198, 199, 0.25);
+      border-radius: 5px;
+      padding: 0.4rem 0.75rem;
+      color: var(--color-text);
+      font-size: 0.85rem;
+      outline: none;
+      transition: all 0.2s ease;
+    }
+
+    body.light-theme .info-field {
+      border: 1px solid rgba(0, 0, 0, 0.15);
+    }
+
+    .top-right-buttons {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    .action-btn {
+      background: var(--color-accent-secondary);
+      color: var(--color-bg);
+      font-weight: 600;
+      font-size: 0.8rem;
+      border: none;
+      border-radius: 5px;
+      padding: 0.45rem 0.85rem;
+      height: 32px;
+      min-width: 65px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      text-align: center;
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.3rem;
+    }
+
+    body.light-theme .action-btn {
+      color: #FFFFFF;
+    }
+
+    .action-btn:hover {
+      background: var(--color-accent-primary);
+      box-shadow: 0 0 10px rgba(102, 252, 241, 0.4);
+    }
+
+    body.light-theme .action-btn:hover {
+      box-shadow: 0 0 10px rgba(15, 118, 110, 0.3);
+    }
+
+    .instruction-section {
+      text-align: center;
+      padding: 0.25rem 0;
+      min-height: 48px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .instruction-text {
+      font-size: 1.25rem;
+      font-weight: 600;
+      color: var(--color-accent-primary);
+      letter-spacing: 0.5px;
+      text-shadow: 0 0 8px rgba(102, 252, 241, 0.2);
+      transition: all 0.2s ease;
+    }
+
+    body.light-theme .instruction-text {
+      text-shadow: 0 0 8px rgba(15, 118, 110, 0.15);
+    }
+
+    .camera-container {
+      width: 100%;
+      height: 340px;
+      background-color: var(--color-surface);
+      border-radius: 12px;
+      border: 3px solid rgba(102, 252, 241, 0.3);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+      transition: border-color 0.3s ease, box-shadow 0.3s ease, background-color 0.3s ease;
+    }
+
+    body.light-theme .camera-container {
+      border: 3px solid rgba(15, 118, 110, 0.3);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+    }
+
+    .camera-container.border-valid {
+      border: 3px solid #2D6A4F !important;
+      box-shadow: 0 0 18px rgba(45, 106, 79, 0.7);
+    }
+
+    .camera-container.border-invalid {
+      border: 3px solid #FF4D6D !important;
+      box-shadow: 0 0 18px rgba(255, 77, 109, 0.7);
+    }
+
+    .camera-container.border-normal {
+      border: 3px solid rgba(102, 252, 241, 0.3) !important;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    }
+
+    body.light-theme .camera-container.border-normal {
+      border: 3px solid rgba(15, 118, 110, 0.3) !important;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+    }
+
+    .camera-connect-btn {
+      background: var(--color-accent-primary);
+      color: var(--color-bg);
+      border: none;
+      border-radius: 8px;
+      padding: 0.75rem 1.6rem;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      transition: all 0.3s ease;
+      box-shadow: 0 4px 16px rgba(102, 252, 241, 0.3);
+      text-transform: lowercase;
+    }
+
+    body.light-theme .camera-connect-btn {
+      color: #FFFFFF;
+      box-shadow: 0 4px 16px rgba(15, 118, 110, 0.3);
+    }
+
+    .camera-connect-btn:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 22px rgba(102, 252, 241, 0.5);
+      background: #ffffff;
+    }
+
+    body.light-theme .camera-connect-btn:hover {
+      background: #115E59;
+    }
+
+    .camera-icon {
+      width: 20px;
+      height: 20px;
+      fill: currentColor;
+    }
+
+    .video-stream {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+
+    .canvas-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      display: none;
+      object-fit: cover;
+    }
+
+    .message-section {
+      min-height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+
+    .message-text {
+      font-size: 1rem;
+      font-weight: 500;
+      color: var(--color-text);
+      transition: opacity 0.3s ease;
+    }
+
+    @media (max-width: 640px) {
+      .top-bar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .info-group-left {
+        max-width: 100%;
+      }
+      .top-right-buttons {
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      .action-btn {
+        flex: 1;
+      }
+      .camera-container {
+        height: 260px;
+      }
+    }
+
+    .help-overlay {
+      z-index: 1100;
+    }
+
+    .help-card {
+      background: var(--color-surface);
+      border: 1px solid rgba(102, 252, 241, 0.25);
+      border-radius: 12px;
+      width: 100%;
+      max-width: 860px;
+      height: min(82vh, 640px);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), 0 0 20px rgba(102, 252, 241, 0.12);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      animation: modalFadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    body.light-theme .help-card {
+      border: 1px solid rgba(15, 118, 110, 0.25);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.16), 0 0 15px rgba(15, 118, 110, 0.08);
+    }
+
+    .help-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid rgba(197, 198, 199, 0.15);
+    }
+
+    body.light-theme .help-header {
+      border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+    }
+
+    .help-title {
+      color: var(--color-accent-primary);
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+
+    .help-close-btn {
+      background: transparent;
+      border: 1px solid rgba(197, 198, 199, 0.25);
+      color: var(--color-text);
+      border-radius: 6px;
+      width: 34px;
+      height: 34px;
+      font-size: 1.1rem;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s ease;
+    }
+
+    body.light-theme .help-close-btn {
+      border-color: rgba(0, 0, 0, 0.15);
+    }
+
+    .help-close-btn:hover {
+      border-color: var(--color-accent-primary);
+      color: var(--color-accent-primary);
+    }
+
+    .help-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .help-sidebar {
+      width: 230px;
+      flex-shrink: 0;
+      background: rgba(11, 12, 16, 0.35);
+      border-right: 1px solid rgba(197, 198, 199, 0.12);
+      padding: 0.85rem;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+
+    body.light-theme .help-sidebar {
+      background: rgba(234, 236, 239, 0.55);
+      border-right: 1px solid rgba(0, 0, 0, 0.08);
+    }
+
+    .help-sidebar-title {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--color-text);
+      opacity: 0.65;
+      padding: 0.25rem 0.5rem 0.45rem;
+    }
+
+    .help-toc-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+    }
+
+    .help-toc-item {
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--color-text);
+      text-align: left;
+      padding: 0.5rem 0.65rem;
+      font-size: 0.85rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      word-break: break-word;
+    }
+
+    .help-toc-item:hover {
+      background: rgba(102, 252, 241, 0.1);
+      color: var(--color-accent-primary);
+    }
+
+    body.light-theme .help-toc-item:hover {
+      background: rgba(15, 118, 110, 0.1);
+    }
+
+    .help-toc-item.active {
+      background: rgba(102, 252, 241, 0.16);
+      border-color: rgba(102, 252, 241, 0.35);
+      color: var(--color-accent-primary);
+      font-weight: 600;
+    }
+
+    body.light-theme .help-toc-item.active {
+      background: rgba(15, 118, 110, 0.14);
+      border-color: rgba(15, 118, 110, 0.35);
+    }
+
+    .help-toc-empty {
+      font-size: 0.82rem;
+      opacity: 0.65;
+      padding: 0.35rem 0.5rem;
+    }
+
+    .help-content {
+      flex: 1;
+      padding: 1.25rem 1.5rem;
+      overflow-y: auto;
+      scroll-behavior: smooth;
+      line-height: 1.6;
+      font-size: 0.95rem;
+    }
+
+    .help-content h1,
+    .help-content h2,
+    .help-content h3,
+    .help-content h4 {
+      color: var(--color-accent-primary);
+      margin-top: 1.25rem;
+      margin-bottom: 0.5rem;
+      line-height: 1.3;
+    }
+
+    .help-content h1:first-child,
+    .help-content h2:first-child,
+    .help-content h3:first-child {
+      margin-top: 0;
+    }
+
+    .help-content h2 {
+      font-size: 1.2rem;
+      padding-bottom: 0.3rem;
+      border-bottom: 1px solid rgba(102, 252, 241, 0.2);
+      scroll-margin-top: 1rem;
+    }
+
+    body.light-theme .help-content h2 {
+      border-bottom-color: rgba(15, 118, 110, 0.2);
+    }
+
+    .help-content p {
+      margin-bottom: 0.75rem;
+    }
+
+    .help-content ul,
+    .help-content ol {
+      margin: 0.4rem 0 0.85rem 1.35rem;
+    }
+
+    .help-content li {
+      margin-bottom: 0.3rem;
+    }
+
+    .help-content code {
+      background: var(--color-bg);
+      border: 1px solid rgba(197, 198, 199, 0.18);
+      border-radius: 4px;
+      padding: 0.1rem 0.35rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+    }
+
+    .help-content pre {
+      background: var(--color-bg);
+      border: 1px solid rgba(197, 198, 199, 0.18);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      overflow-x: auto;
+      margin-bottom: 0.85rem;
+    }
+
+    .help-content pre code {
+      border: none;
+      padding: 0;
+      background: transparent;
+    }
+
+    .help-content blockquote {
+      border-left: 3px solid var(--color-accent-primary);
+      padding-left: 0.85rem;
+      margin: 0.6rem 0;
+      opacity: 0.9;
+    }
+
+    .help-content hr {
+      border: none;
+      border-top: 1px solid rgba(197, 198, 199, 0.2);
+      margin: 1rem 0;
+    }
+
+    .help-content a {
+      color: var(--color-accent-primary);
+      text-decoration: underline;
+    }
+
+    .help-status {
+      opacity: 0.75;
+      font-size: 0.95rem;
+    }
+
+    .help-status-error {
+      color: var(--color-error);
+      opacity: 1;
+    }
+
+    .auth-btn-help {
+      flex: 0 0 auto;
+      padding: 0 1rem;
+    }
+
+    @media (max-width: 640px) {
+      .help-card {
+        height: 88vh;
+      }
+      .help-body {
+        flex-direction: column;
+      }
+      .help-sidebar {
+        width: 100%;
+        border-right: none;
+        border-bottom: 1px solid rgba(197, 198, 199, 0.15);
+        padding: 0.6rem 0.75rem;
+        max-height: 110px;
+      }
+      body.light-theme .help-sidebar {
+        border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      }
+      .help-sidebar-title {
+        display: none;
+      }
+      .help-toc-list {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 0.4rem;
+      }
+      .help-toc-item {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        border-color: rgba(197, 198, 199, 0.2);
+        padding: 0.35rem 0.7rem;
+        font-size: 0.8rem;
+      }
+      .help-content {
+        padding: 1rem;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="auth-overlay" id="auth-modal">
+    <div class="auth-card">
+      <div class="auth-header">
+        <h2 class="auth-title" id="auth-modal-title">Вхід в систему</h2>
+        <p class="auth-subtitle" id="auth-modal-sub">Введіть дані для початку</p>
+      </div>
+      <form class="auth-form" id="auth-form" onsubmit="return false;">
+        <div class="input-group">
+          <label for="auth-name" id="auth-label-name">Ім'я користувача</label>
+          <input type="text" id="auth-name" class="auth-input" placeholder="Введіть ім'я" required autocomplete="username">
+        </div>
+        <div class="input-group">
+          <label for="auth-section" id="auth-label-section">Назва классу</label>
+          <input type="text" id="auth-section" class="auth-input" placeholder="Введіть зміну (наприклад, 11-А Друга)" required>
+        </div>
+        <div class="input-group">
+          <label for="auth-password" id="auth-label-password">Пароль</label>
+          <input type="password" id="auth-password" class="auth-input" placeholder="Введіть пароль" required autocomplete="current-password">
+        </div>
+        <div class="auth-error" id="auth-error-msg"></div>
+        <div class="auth-buttons">
+          <button type="button" class="auth-btn auth-btn-primary" id="auth-login-btn">Вхід</button>
+          <button type="button" class="auth-btn auth-btn-secondary auth-btn-help" id="auth-help-btn">? Help</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="auth-overlay hidden" id="reg-name-modal">
+    <div class="auth-card">
+      <div class="auth-header">
+        <h2 class="auth-title" id="reg-modal-title">Реєстрація учня</h2>
+        <p class="auth-subtitle" id="reg-shift-label">Введіть ім'я учня для початку зйомки</p>
+      </div>
+      <div class="input-group">
+        <label for="reg-user-name" id="reg-label-name">Ім'я / ПІБ учня</label>
+        <input type="text" id="reg-user-name" class="auth-input" placeholder="Введіть ім'я учня" required>
+      </div>
+      <div class="auth-error" id="reg-error-msg"></div>
+      <div class="auth-buttons">
+        <button type="button" class="auth-btn auth-btn-secondary" id="reg-cancel-btn">Відміна</button>
+        <button type="button" class="auth-btn auth-btn-primary" id="reg-start-btn">Почати зйомку</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="auth-overlay help-overlay hidden" id="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+    <div class="help-card">
+      <div class="help-header">
+        <h2 class="help-title" id="help-modal-title">Довідка</h2>
+        <button type="button" class="help-close-btn" id="help-close-btn" aria-label="Закрити">✕</button>
+      </div>
+      <div class="help-body">
+        <aside class="help-sidebar">
+          <div class="help-sidebar-title" id="help-sidebar-title">Теми</div>
+          <nav class="help-toc-list" id="help-toc-list"></nav>
+        </aside>
+        <div class="help-content" id="help-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-container">
+    
+    <header class="top-bar">
+      <div class="info-group-left">
+        <input type="text" class="info-field" readonly value="" id="info-1" placeholder="Ім'я">
+        <input type="text" class="info-field" readonly value="" id="info-2" placeholder="Зміна">
+      </div>
+
+      <div class="top-right-buttons">
+        <button type="button" class="action-btn" id="btn-top-1">Зареєструвати учня</button>
+        <button type="button" class="action-btn" id="btn-top-help">? Help</button>
+        <button type="button" class="action-btn" id="btn-top-2">UA</button>
+        <button type="button" class="action-btn" id="btn-top-3">🌙 Темна</button>
+      </div>
+    </header>
+
+    <div class="instruction-section">
+      <h2 class="instruction-text" id="instruction-label">Підключіть камеру і посміхніться</h2>
+    </div>
+
+    <main class="camera-container" id="camera-frame">
+      <video id="webcam-video" class="video-stream" autoplay playsinline muted></video>
+      <canvas id="output-canvas" class="canvas-overlay"></canvas>
+      <button type="button" class="camera-connect-btn" id="connect-cam-btn">
+        <svg class="camera-icon" viewBox="0 0 24 24">
+          <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4zM15 16H5V8h10v8z"/>
+        </svg>
+        <span id="connect-cam-text">підключити камеру</span>
+      </button>
+    </main>
+
+    <footer class="message-section">
+      <div class="message-text" id="server-message"></div>
+    </footer>
+
+  </div>
+
+  <script>
+    const API_BASE_URL = window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')
+      ? window.location.origin
+      : 'http://localhost:5000';
+
+    const I18N = {
+      ua: {
+        langBtn: "UA",
+        themeDark: "🌙 Темна",
+        themeLight: "☀️ Сітла",
+        regBtn: "Зареєструвати учня",
+        infoName: "Ім'я",
+        infoSection: "Зміна",
+        connectCam: "підключити камеру",
+        camReady: "Будь ласка, посміхніться",
+        camConnectPrompt: "Підключіть камеру і посміхніться",
+        camStraightPrompt: "Встаньте прямо перед камерою",
+        camPendingPrompt: "Почекайте, перевірка відвідуваності...",
+        authTitle: "Вхід в систему",
+        authSubtitle: "Вкажіть дані для початку",
+        authNameLabel: "Ім'я",
+        authNamePh: "Введіть ім'я",
+        authShiftLabel: "Назва класу",
+        authShiftPh: "Введіть клас",
+        authPassLabel: "Пароль",
+        authPassPh: "Введіть пароль",
+        authSubmit: "Увійти",
+        authFillAll: "Будь ласка, заповніть ім'я, клас та пароль",
+        regModalTitle: "Реєстрація учня",
+        regModalSub: "Введіть ім'я учня для початку зйомки",
+        regNameLabel: "Ім'я / ПІБ учня",
+        regNamePh: "Введіть ім'я учня",
+        regCancel: "Скасувати",
+        regStart: "Почати зйомку",
+        regEnterNameErr: "Будь ласка, введіть ім'я учня",
+        regProcessing: "Обробка FaceNet и збереження в базу...",
+        regSaved: "успішно збережений",
+        regSuccess: "заоеєстрований!",
+        regError: "Помилка реєстрації",
+        regPoseLeft: "Ракурс 1/5: Поверніть голову трохи вліво",
+        regPoseRight: "Ракурс 2/5: Поверніть голову трохи вправо",
+        regPoseSmile: "Ракурс 3/5: Будь ласка, посміхніться",
+        regPoseStraight: "Ракурс 4/5: Станьте прямо перед камерою",
+        regPoseEyebrows: "Ракурс 5/5: Підніміть брови трохи вгору",
+        helpTitle: "Інструкція",
+        helpTopics: "Теми",
+        helpNoTopics: "Теми (##) не знайдені",
+        helpLoading: "Завантаження інструкції...",
+        helpLoadError: "Не вдалося завантажити файл Instruction.md",
+        helpCloseAria: "Закрити"
+      },
+      en: {
+        langBtn: "EN",
+        themeDark: "🌙 Dark",
+        themeLight: "☀️ Light",
+        regBtn: "Register User",
+        infoName: "Name",
+        infoSection: "Shift",
+        connectCam: "connect camera",
+        camReady: "Please smile",
+        camConnectPrompt: "Connect camera and smile",
+        camStraightPrompt: "Stand straight in front of camera",
+        camPendingPrompt: "Please wait, checking attendance...",
+        authTitle: "System Login",
+        authSubtitle: "Enter shift credentials to start",
+        authNameLabel: "User Name",
+        authNamePh: "Enter user name",
+        authShiftLabel: "Shift (Shift Name)",
+        authShiftPh: "Enter shift (e.g. morning)",
+        authPassLabel: "Password",
+        authPassPh: "Enter password",
+        authSubmit: "Login",
+        authFillAll: "Please fill name, shift and password",
+        regModalTitle: "User Registration",
+        regModalSub: "Enter employee name to begin capture",
+        regNameLabel: "User / Full Name",
+        regNamePh: "Enter employee name",
+        regCancel: "Cancel",
+        regStart: "Start Capture",
+        regEnterNameErr: "Please enter user name",
+        regProcessing: "Processing FaceNet and saving...",
+        regSaved: "successfully saved",
+        regSuccess: "registered!",
+        regError: "User registration error",
+        regPoseLeft: "Pose 1/5: Turn head slightly left",
+        regPoseRight: "Pose 2/5: Turn head slightly right",
+        regPoseSmile: "Pose 3/5: Please smile",
+        regPoseStraight: "Pose 4/5: Stand straight in front of camera",
+        regPoseEyebrows: "Pose 5/5: Raise eyebrows slightly",
+        helpTitle: "Help & Instruction",
+        helpTopics: "Topics",
+        helpNoTopics: "No ## topics found",
+        helpLoading: "Loading instruction...",
+        helpLoadError: "Failed to load Instruction.md",
+        helpCloseAria: "Close"
+      }
+    };
+
+    const savedLang = localStorage.getItem('remano_lang');
+    let currentLang = savedLang === 'en' ? 'en' : 'ua';
+    let currentTheme = localStorage.getItem('remano_theme') || 'dark';
+
+    const connectBtn = document.getElementById('connect-cam-btn');
+    const connectCamText = document.getElementById('connect-cam-text');
+    const webcamVideo = document.getElementById('webcam-video');
+    const outputCanvas = document.getElementById('output-canvas');
+    const instructionLabel = document.getElementById('instruction-label');
+    const serverMessage = document.getElementById('server-message');
+
+    const authModal = document.getElementById('auth-modal');
+    const authModalTitle = document.getElementById('auth-modal-title');
+    const authModalSub = document.getElementById('auth-modal-sub');
+    const authLabelName = document.getElementById('auth-label-name');
+    const authLabelSection = document.getElementById('auth-label-section');
+    const authLabelPassword = document.getElementById('auth-label-password');
+    const authForm = document.getElementById('auth-form');
+    const nameInput = document.getElementById('auth-name');
+    const sectionInput = document.getElementById('auth-section');
+    const passwordInput = document.getElementById('auth-password');
+    const errorMsg = document.getElementById('auth-error-msg');
+    const loginBtn = document.getElementById('auth-login-btn');
+    const authHelpBtn = document.getElementById('auth-help-btn');
+    
+    const info1 = document.getElementById('info-1');
+    const info2 = document.getElementById('info-2');
+    const registerUserBtn = document.getElementById('btn-top-1');
+    const topHelpBtn = document.getElementById('btn-top-help');
+    const langBtn = document.getElementById('btn-top-2');
+    const themeBtn = document.getElementById('btn-top-3');
+
+    const regNameModal = document.getElementById('reg-name-modal');
+    const regModalTitle = document.getElementById('reg-modal-title');
+    const regShiftLabel = document.getElementById('reg-shift-label');
+    const regLabelName = document.getElementById('reg-label-name');
+    const regUserNameInput = document.getElementById('reg-user-name');
+    const regErrorMsg = document.getElementById('reg-error-msg');
+    const regStartBtn = document.getElementById('reg-start-btn');
+    const regCancelBtn = document.getElementById('reg-cancel-btn');
+
+    const helpModal = document.getElementById('help-modal');
+    const helpModalTitle = document.getElementById('help-modal-title');
+    const helpCloseBtn = document.getElementById('help-close-btn');
+    const helpSidebarTitle = document.getElementById('help-sidebar-title');
+    const helpTocList = document.getElementById('help-toc-list');
+    const helpContent = document.getElementById('help-content');
+
+    let isCameraActive = false;
+    let isPending = false;
+    let isCooldown = false;
+    let faceMesh = null;
+    let isProcessingFrame = false;
+    let messageTimer = null;
+    let smileConsecutiveFrames = 0;
+
+    let currentManagerId = null;
+
+    let isRegistering = false;
+    let regCurrentStep = 0; 
+    let capturedRegImages = [];
+    let activeRegUserName = '';
+    let helpTopicsLoaded = false;
+
+    function getRegStepPrompt(step) {
+      const t = I18N[currentLang] || I18N.ua;
+      const prompts = [
+        t.regPoseLeft,
+        t.regPoseRight,
+        t.regPoseSmile,
+        t.regPoseStraight,
+        t.regPoseEyebrows
+      ];
+      return prompts[step] || t.camReady;
+    }
+
+    const currentFrameCanvas = document.createElement('canvas');
+    const currentFrameCtx = currentFrameCanvas.getContext('2d');
+
+    const cameraFrame = document.getElementById('camera-frame');
+
+    function applyLanguage(lang) {
+      const safeLang = I18N[lang] ? lang : 'ua';
+      currentLang = safeLang;
+      localStorage.setItem('remano_lang', safeLang);
+      const t = I18N[safeLang];
+
+      if (langBtn) langBtn.textContent = t.langBtn;
+      if (registerUserBtn) registerUserBtn.textContent = t.regBtn;
+      if (connectCamText) connectCamText.textContent = t.connectCam;
+      
+      if (info1) info1.placeholder = t.infoName;
+      if (info2) info2.placeholder = t.infoSection;
+
+      if (authModalTitle) authModalTitle.textContent = t.authTitle;
+      if (authModalSub) authModalSub.textContent = t.authSubtitle;
+      if (authLabelName) authLabelName.textContent = t.authNameLabel;
+      if (nameInput) nameInput.placeholder = t.authNamePh;
+      if (authLabelSection) authLabelSection.textContent = t.authShiftLabel;
+      if (sectionInput) sectionInput.placeholder = t.authShiftPh;
+      if (authLabelPassword) authLabelPassword.textContent = t.authPassLabel;
+      if (passwordInput) passwordInput.placeholder = t.authPassPh;
+      if (loginBtn) loginBtn.textContent = t.authSubmit;
+
+      if (regModalTitle) regModalTitle.textContent = t.regModalTitle;
+      if (regShiftLabel) {
+        const shiftVal = info2 ? info2.value : '';
+        regShiftLabel.textContent = shiftVal ? `${t.infoSection}: ${shiftVal}` : t.regModalSub;
+      }
+      if (regLabelName) regLabelName.textContent = t.regNameLabel;
+      if (regUserNameInput) regUserNameInput.placeholder = t.regNamePh;
+      if (regCancelBtn) regCancelBtn.textContent = t.regCancel;
+      if (regStartBtn) regStartBtn.textContent = t.regStart;
+
+      if (helpModalTitle) helpModalTitle.textContent = t.helpTitle;
+      if (helpSidebarTitle) helpSidebarTitle.textContent = t.helpTopics;
+      if (helpCloseBtn) helpCloseBtn.setAttribute('aria-label', t.helpCloseAria);
+      if (helpTocList && helpTopicsLoaded && helpTocList.querySelector('.help-toc-empty')) {
+        helpTocList.querySelector('.help-toc-empty').textContent = t.helpNoTopics;
+      }
+
+      applyTheme(currentTheme, false);
+
+      if (!isPending && !isCooldown && !isRegistering && instructionLabel) {
+        instructionLabel.textContent = isCameraActive ? t.camReady : t.camConnectPrompt;
+      } else if (isRegistering && instructionLabel) {
+        instructionLabel.textContent = getRegStepPrompt(regCurrentStep);
+      }
+    }
+
+    function applyTheme(theme, save = true) {
+      currentTheme = theme;
+      if (save) localStorage.setItem('remano_theme', theme);
+      const t = I18N[currentLang] || I18N.ua;
+
+      if (theme === 'light') {
+        document.body.classList.add('light-theme');
+        if (themeBtn) themeBtn.textContent = t.themeLight;
+      } else {
+        document.body.classList.remove('light-theme');
+        if (themeBtn) themeBtn.textContent = t.themeDark;
+      }
+    }
+
+    if (langBtn) {
+      langBtn.addEventListener('click', () => {
+        const nextLang = currentLang === 'ua' ? 'en' : 'ua';
+        applyLanguage(nextLang);
+      });
+    }
+
+    if (themeBtn) {
+      themeBtn.addEventListener('click', () => {
+        const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
+        applyTheme(nextTheme);
+      });
+    }
+
+    applyTheme(currentTheme, false);
+    applyLanguage(currentLang);
+
+    function setSiteState(state) {
+      document.body.classList.remove('bg-processing', 'bg-success', 'bg-error');
+      if (state === 'processing') {
+        document.body.classList.add('bg-processing');
+      } else if (state === 'success') {
+        document.body.classList.add('bg-success');  
+      } else if (state === 'error') {
+        document.body.classList.add('bg-error');
+      }
+    }
+
+    function setCameraBorderState(state) {
+      if (!cameraFrame) return;
+      cameraFrame.classList.remove('border-valid', 'border-invalid', 'border-normal');
+      if (state === 'valid') {
+        cameraFrame.classList.add('border-valid');   
+      } else if (state === 'invalid') {
+        cameraFrame.classList.add('border-invalid');   
+      } else {
+        cameraFrame.classList.add('border-normal');   
+      }
+    }
+
+    function showTemporaryBottomMessage(text, durationMs = 2500) {
+      if (!serverMessage) return;
+      if (messageTimer) clearTimeout(messageTimer);
+      serverMessage.textContent = text;
+      messageTimer = setTimeout(() => {
+        serverMessage.textContent = '';
+        messageTimer = null;
+      }, durationMs);
+    }
+
+    function initFaceMesh() {
+      if (typeof FaceMesh === 'undefined') {
+        console.warn('MediaPipe FaceMesh library not loaded yet');
+        return;
+      }
+      if (faceMesh) return;
+
+      faceMesh = new FaceMesh({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+      });
+
+      faceMesh.setOptions({
+        maxNumFaces: 1,
+        refineLandmarks: true,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+      });
+
+      faceMesh.onResults(onResults);
+    }
+
+    function onResults(results) {
+      if (!isCameraActive) return;
+
+      const canvasCtx = outputCanvas ? outputCanvas.getContext('2d') : null;
+      if (outputCanvas && canvasCtx && webcamVideo.videoWidth) {
+        if (outputCanvas.width !== webcamVideo.videoWidth || outputCanvas.height !== webcamVideo.videoHeight) {
+          outputCanvas.width = webcamVideo.videoWidth;
+          outputCanvas.height = webcamVideo.videoHeight;
+        }
+        canvasCtx.clearRect(0, 0, outputCanvas.width, outputCanvas.height);
+      }
+
+      const t = I18N[currentLang];
+
+      if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+        const landmarks = results.multiFaceLandmarks[0];
+
+        const leftCorner = landmarks[61];
+        const rightCorner = landmarks[291];
+        const topLip = landmarks[13];
+        const bottomLip = landmarks[14];
+        const leftEye = landmarks[33];
+        const rightEye = landmarks[263];
+        const nose = landmarks[1];
+        const leftEyebrow = landmarks[70];
+        const rightEyebrow = landmarks[300];
+
+        const eyeWidth = Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y) || 0.001;
+        const mouthWidth = Math.hypot(rightCorner.x - leftCorner.x, rightCorner.y - leftCorner.y);
+        const mouthRatio = mouthWidth / eyeWidth;
+
+        const lipCenterY = (topLip.y + bottomLip.y) / 2;
+        const cornerAvgY = (leftCorner.y + rightCorner.y) / 2;
+        const cornerRise = (lipCenterY - cornerAvgY) / eyeWidth;
+
+        const hasEyes = Boolean(
+          leftEye && rightEye && 
+          eyeWidth > 0.04 &&
+          leftEye.x > 0.01 && leftEye.x < 0.99 &&
+          rightEye.x > 0.01 && rightEye.x < 0.99
+        );
+
+        const eyeYDiff = Math.abs(rightEye.y - leftEye.y);
+        const rollRatio = eyeYDiff / eyeWidth;
+        const isRollStraight = rollRatio < 0.15;
+
+        const distNoseLeft = Math.hypot(nose.x - leftEye.x, nose.y - leftEye.y);
+        const distNoseRight = Math.hypot(nose.x - rightEye.x, nose.y - rightEye.y);
+        const yawImbalance = (distNoseLeft - distNoseRight) / eyeWidth;
+        const isYawStraight = Math.abs(yawImbalance) < 0.20;
+
+        const isHeadStraight = isRollStraight && isYawStraight;
+
+        const isCentered = (nose.x > 0.20 && nose.x < 0.80) && (nose.y > 0.20 && nose.y < 0.80);
+
+        const leftBrowDist = Math.hypot(leftEyebrow.x - leftEye.x, leftEyebrow.y - leftEye.y) / eyeWidth;
+        const rightBrowDist = Math.hypot(rightEyebrow.x - rightEye.x, rightEyebrow.y - rightEye.y) / eyeWidth;
+        const avgBrowDist = (leftBrowDist + rightBrowDist) / 2;
+
+        const isSmiling = (mouthRatio > 0.58) && (cornerRise > 0.025);
+
+        if (isRegistering) {
+          setCameraBorderState('valid');
+          handleInstantRegistrationPose({
+            hasEyes,
+            isCentered,
+            isHeadStraight,
+            yawImbalance,
+            isSmiling,
+            avgBrowDist
+          });
+          return;
+        }
+
+        const isFaceValid = hasEyes && isHeadStraight && isCentered;
+
+        if (!isPending && !isCooldown) {
+          if (isFaceValid) {
+            setCameraBorderState('valid');
+            if (instructionLabel) {
+              instructionLabel.textContent = t.camReady;
+            }
+          } else {
+            setCameraBorderState('invalid');
+            if (instructionLabel) {
+              instructionLabel.textContent = t.camStraightPrompt;
+            }
+          }
+        }
+
+        if (isSmiling && isFaceValid) {
+          smileConsecutiveFrames++;
+        } else {
+          smileConsecutiveFrames = 0;
+        }
+
+        if (smileConsecutiveFrames >= 2 && !isPending && !isCooldown) {
+          smileConsecutiveFrames = 0;
+          setCameraBorderState('normal');
+          const frameBase64 = currentFrameCanvas.toDataURL('image/jpeg', 0.90);
+          handleSmileDetected(frameBase64);
+        }
+
+      } else {
+        smileConsecutiveFrames = 0;
+        if (!isPending && !isCooldown && !isRegistering) {
+          setCameraBorderState('normal');
+          if (instructionLabel) {
+            instructionLabel.textContent = t.camStraightPrompt;
+          }
+        }
+      }
+    }
+
+    async function processFrameLoop() {
+      if (!isCameraActive) return;
+
+      if (webcamVideo.readyState >= 2 && faceMesh && !isProcessingFrame) {
+        isProcessingFrame = true;
+
+        if (currentFrameCanvas.width !== webcamVideo.videoWidth || currentFrameCanvas.height !== webcamVideo.videoHeight) {
+          currentFrameCanvas.width = webcamVideo.videoWidth || 640;
+          currentFrameCanvas.height = webcamVideo.videoHeight || 480;
+        }
+
+        currentFrameCtx.drawImage(webcamVideo, 0, 0, currentFrameCanvas.width, currentFrameCanvas.height);
+
+        try {
+          await faceMesh.send({ image: currentFrameCanvas });
+        } catch (err) {
+          console.warn('Помилка обробки кадра MediaPipe:', err);
+        }
+        isProcessingFrame = false;
+      }
+
+      if (isCameraActive) {
+        requestAnimationFrame(processFrameLoop);
+      }
+    }
+
+    function handleInstantRegistrationPose(metrics) {
+      if (!isRegistering || regCurrentStep >= 5) return;
+
+      let isPoseSatisfied = false;
+
+      switch (regCurrentStep) {
+        case 0: 
+          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && (metrics.yawImbalance > 0.14);
+          break;
+        case 1: 
+          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && (metrics.yawImbalance < -0.14);
+          break;
+        case 2: 
+          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && metrics.isSmiling;
+          break;
+        case 3: 
+          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && metrics.isHeadStraight;
+          break;
+        case 4: 
+          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && (metrics.avgBrowDist > 0.28);
+          break;
+      }
+
+      if (isPoseSatisfied) {
+        const snapshot = currentFrameCanvas.toDataURL('image/jpeg', 0.90);
+        capturedRegImages.push(snapshot);
+
+        regCurrentStep++;
+
+        if (regCurrentStep < 5) {
+          if (instructionLabel) {
+            instructionLabel.textContent = getRegStepPrompt(regCurrentStep);
+          }
+        } else {
+          finishRegistrationCapture();
+        }
+      }
+    }
+
+    async function finishRegistrationCapture() {
+      isRegistering = false;
+      setSiteState('processing'); 
+      const t = I18N[currentLang];
+
+      if (instructionLabel) {
+        instructionLabel.textContent = t.regProcessing;
+      }
+      showTemporaryBottomMessage(t.regProcessing, 3000);
+
+      const shiftVal = info2 ? info2.value : '';
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            user_name: activeRegUserName,
+            shift: shiftVal,
+            images: capturedRegImages
+          })
+        });
+
+        const data = await response.json();
+
+        if (data.success) {
+          setSiteState('success'); 
+          if (instructionLabel) {
+            instructionLabel.textContent = `${activeRegUserName} ${t.regSuccess}`;
+          }
+          showTemporaryBottomMessage(data.message || `${activeRegUserName} ${t.regSaved}`, 3500);
+        } else {
+          setSiteState('error');
+          if (instructionLabel) {
+            instructionLabel.textContent = t.regError;
+          }
+          showTemporaryBottomMessage(data.message || t.regError, 3500);
+        }
+
+        setTimeout(() => {
+          setSiteState('normal');
+          if (isCameraActive && instructionLabel && !isPending && !isRegistering) {
+            instructionLabel.textContent = t.camReady;
+          }
+        }, 3500);
+
+      } catch (err) {
+        console.error('Помилка реєстрації:', err);
+        setSiteState('error');
+        if (instructionLabel) {
+          instructionLabel.textContent = t.regError;
+        }
+        showTemporaryBottomMessage(err.message || t.regError, 3500);
+
+        setTimeout(() => {
+          setSiteState('normal');
+          if (isCameraActive && instructionLabel && !isPending && !isRegistering) {
+            instructionLabel.textContent = t.camReady;
+          }
+        }, 3500);
+      }
+    }
+
+    async function handleSmileDetected(exactFrameBase64) {
+      if (isPending || isCooldown || isRegistering) return;
+
+      isPending = true;
+      setSiteState('processing'); 
+      const t = I18N[currentLang];
+
+      if (instructionLabel) {
+        instructionLabel.textContent = t.camPendingPrompt;
+      }
+
+      const shiftVal = info2 ? info2.value : '';
+      const currentDate = new Date().toISOString();
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/attendance`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            shift: shiftVal,
+            date: currentDate,
+            image: exactFrameBase64,
+            manager_id: currentManagerId
+          })
+        });
+
+        const data = await response.json();
+        isPending = false;
+        isCooldown = true;
+
+        if (data.success) {
+          const isAlreadyMarked = Boolean(data.data && data.data.already_marked);
+          const welcomeName = data.data && data.data.user_name ? data.data.user_name : 'Співробітник';
+
+          if (isAlreadyMarked) {
+            setSiteState('processing'); 
+            if (instructionLabel) {
+              instructionLabel.textContent = `${welcomeName} вже відмічався в цю зміну`;
+            }
+          } else {
+            setSiteState('success'); 
+            if (instructionLabel) {
+              instructionLabel.textContent = `Вітаємо, ${welcomeName}!`;
+            }
+          }
+
+          if (data.message) {
+            showTemporaryBottomMessage(data.message, 3000);
+          }
+        } else {
+          setSiteState('error'); 
+          if (instructionLabel) {
+            instructionLabel.textContent = 'Такого учня немає в базі';
+          }
+          showTemporaryBottomMessage(data.message || 'Такого учня немає в базі', 3000);
+        }
+
+        setTimeout(() => {
+          isCooldown = false;
+          setSiteState('normal');
+          if (isCameraActive && instructionLabel && !isPending && !isRegistering) {
+            instructionLabel.textContent = t.camReady;
+          }
+        }, 3000);
+
+      } catch (err) {
+        console.error('Помилка відправки даних на сервер:', err);
+        isPending = false;
+        isCooldown = true;
+        setSiteState('error');
+
+        if (instructionLabel) {
+          instructionLabel.textContent = 'Помилка з`єднання з сервером';
+        }
+        showTemporaryBottomMessage('Помилка з`єднання з сервером', 2500);
+
+        setTimeout(() => {
+          isCooldown = false;
+          setSiteState('normal');
+          if (isCameraActive && instructionLabel && !isPending && !isRegistering) {
+            instructionLabel.textContent = t.camReady;
+          }
+        }, 3000);
+      }
+    }
+
+    if (connectBtn && webcamVideo) {
+      connectBtn.addEventListener('click', async () => {
+        try {
+          initFaceMesh();
+
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 480 } }
+          });
+          webcamVideo.srcObject = stream;
+          webcamVideo.style.display = 'block';
+          if (outputCanvas) outputCanvas.style.display = 'block';
+          connectBtn.style.display = 'none';
+
+          isCameraActive = true;
+          setSiteState('normal');
+
+          const t = I18N[currentLang];
+          if (instructionLabel && !isRegistering) {
+            instructionLabel.textContent = t.camReady;
+          }
+
+          webcamVideo.onloadedmetadata = () => {
+            webcamVideo.play();
+            requestAnimationFrame(processFrameLoop);
+          };
+
+          if (webcamVideo.readyState >= 2) {
+            webcamVideo.play();
+            requestAnimationFrame(processFrameLoop);
+          }
+
+        } catch (err) {
+          console.warn('Не вдалося підключити камеру:', err);
+          showTemporaryBottomMessage('Не вдалося отримати доступ до камери', 3000);
+        }
+      });
+    }
+
+    if (registerUserBtn) {
+      registerUserBtn.addEventListener('click', () => {
+        if (!info2 || !info2.value) {
+          showTemporaryBottomMessage('Спочатку виконайте вхід в систему', 2500);
+          return;
+        }
+
+        if (!isCameraActive && connectBtn) {
+          connectBtn.click();
+        }
+
+        const t = I18N[currentLang];
+        if (regShiftLabel) {
+          regShiftLabel.textContent = `${t.infoSection}: ${info2.value}`;
+        }
+        if (regUserNameInput) {
+          regUserNameInput.value = '';
+        }
+        if (regErrorMsg) regErrorMsg.textContent = '';
+
+        regNameModal.classList.remove('hidden');
+      });
+    }
+
+    if (regStartBtn) {
+      regStartBtn.addEventListener('click', () => {
+        const t = I18N[currentLang];
+        const userName = regUserNameInput.value.trim();
+        if (!userName) {
+          if (regErrorMsg) regErrorMsg.textContent = t.regEnterNameErr;
+          return;
+        }
+
+        activeRegUserName = userName;
+        capturedRegImages = [];
+        regCurrentStep = 0;
+        isRegistering = true;
+
+        regNameModal.classList.add('hidden');
+
+        if (instructionLabel) {
+          instructionLabel.textContent = getRegStepPrompt(0);
+        }
+        showTemporaryBottomMessage(`Реєстрація: ${userName}`, 2000);
+      });
+    }
+
+    if (regCancelBtn) {
+      regCancelBtn.addEventListener('click', () => {
+        regNameModal.classList.add('hidden');
+        isRegistering = false;
+        const t = I18N[currentLang];
+        if (instructionLabel) {
+          instructionLabel.textContent = t.camReady;
+        }
+      });
+    }
+
+    async function handleAuth(e) {
+      if (e) e.preventDefault();
+      errorMsg.textContent = '';
+      const t = I18N[currentLang];
+      const name = nameInput.value.trim();
+      const section = sectionInput.value.trim();
+      const password = passwordInput.value.trim();
+
+      if (!name || !section || !password) {
+        errorMsg.textContent = t.authFillAll;
+        return;
+      }
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/login`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ name, section, password })
+        });
+
+        const data = await response.json();
+
+        if (data.success) {
+          if (info1) info1.value = data.data.name || name;
+          if (info2) info2.value = data.data.section || section;
+          if (data.data && data.data.manager_id) {
+            currentManagerId = data.data.manager_id;
+          }
+          if (data.message) showTemporaryBottomMessage(data.message, 2500);
+          authModal.classList.add('hidden');
+        } else {
+          errorMsg.textContent = data.message || 'Помилка виконання запиту';
+        }
+      } catch (err) {
+        console.error('Помилка авторизації:', err);
+        errorMsg.textContent = 'Помилка з`єднання з сервером не вдалася';
+      }
+    }
+
+    if (authForm) {
+      authForm.addEventListener('submit', handleAuth);
+    }
+
+    if (loginBtn) {
+      loginBtn.addEventListener('click', handleAuth);
+    }
+
+    function escapeHtml(text) {
+      return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function renderInlineMarkdown(rawText) {
+      const codeSpans = [];
+      let text = escapeHtml(rawText).replace(/`([^`]+)`/g, (_, code) => {
+        const token = `\u0000CODE${codeSpans.length}\u0000`;
+        codeSpans.push(`<code>${code}</code>`);
+        return token;
+      });
+
+      text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => {
+        const cleanUrl = url.trim();
+        const isSafeUrl = /^(https?:\/\/|\/|#)/i.test(cleanUrl);
+        if (!isSafeUrl) return label;
+        return `<a href="${cleanUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      });
+
+      text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+      text = text.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      text = text.replace(/_([^_]+)_/g, '<em>$1</em>');
+
+      return text.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || '');
+    }
+
+    function renderInstructionMarkdown(mdText) {
+      const lines = mdText.replace(/\r\n?/g, '\n').split('\n');
+      const htmlParts = [];
+      const topics = [];
+      let inCodeBlock = false;
+      let codeLines = [];
+      let listType = null;
+      let paragraphLines = [];
+
+      function flushParagraph() {
+        if (paragraphLines.length === 0) return;
+        htmlParts.push(`<p>${paragraphLines.map(renderInlineMarkdown).join('<br>')}</p>`);
+        paragraphLines = [];
+      }
+
+      function closeList() {
+        if (!listType) return;
+        htmlParts.push(listType === 'ol' ? '</ol>' : '</ul>');
+        listType = null;
+      }
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (trimmed.startsWith('```')) {
+          flushParagraph();
+          closeList();
+          if (!inCodeBlock) {
+            inCodeBlock = true;
+            codeLines = [];
+          } else {
+            htmlParts.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+            inCodeBlock = false;
+            codeLines = [];
+          }
+          continue;
+        }
+
+        if (inCodeBlock) {
+          codeLines.push(line);
+          continue;
+        }
+
+        if (trimmed === '') {
+          flushParagraph();
+          closeList();
+          continue;
+        }
+
+        const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
+        if (headingMatch) {
+          flushParagraph();
+          closeList();
+          const level = headingMatch[1].length;
+          const rawTitle = headingMatch[2].trim();
+          if (level === 2) {
+            const topicId = `help-topic-${topics.length}`;
+            topics.push({ id: topicId, title: rawTitle });
+            htmlParts.push(`<h2 id="${topicId}" data-help-topic="true">${renderInlineMarkdown(rawTitle)}</h2>`);
+          } else {
+            htmlParts.push(`<h${level}>${renderInlineMarkdown(rawTitle)}</h${level}>`);
+          }
+          continue;
+        }
+
+        if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+          flushParagraph();
+          closeList();
+          htmlParts.push('<hr>');
+          continue;
+        }
+
+        const quoteMatch = line.match(/^>\s?(.*)$/);
+        if (quoteMatch) {
+          flushParagraph();
+          closeList();
+          htmlParts.push(`<blockquote>${renderInlineMarkdown(quoteMatch[1])}</blockquote>`);
+          continue;
+        }
+
+        const ulMatch = line.match(/^\s*[-*]\s+(.+)$/);
+        if (ulMatch) {
+          flushParagraph();
+          if (listType !== 'ul') {
+            closeList();
+            listType = 'ul';
+            htmlParts.push('<ul>');
+          }
+          htmlParts.push(`<li>${renderInlineMarkdown(ulMatch[1])}</li>`);
+          continue;
+        }
+
+        const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+        if (olMatch) {
+          flushParagraph();
+          if (listType !== 'ol') {
+            closeList();
+            listType = 'ol';
+            htmlParts.push('<ol>');
+          }
+          htmlParts.push(`<li>${renderInlineMarkdown(olMatch[1])}</li>`);
+          continue;
+        }
+
+        closeList();
+        paragraphLines.push(line);
+      }
+
+      if (inCodeBlock) {
+        htmlParts.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+      }
+      flushParagraph();
+      closeList();
+
+      return { html: htmlParts.join('\n'), topics };
+    }
+
+    function setActiveHelpTopic(topicId) {
+      if (!helpTocList) return;
+      const items = helpTocList.querySelectorAll('.help-toc-item');
+      items.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.topicId === topicId);
+      });
+    }
+
+    function updateActiveHelpTopicOnScroll() {
+      if (!helpContent) return;
+      const headings = helpContent.querySelectorAll('h2[data-help-topic="true"]');
+      if (!headings.length) return;
+
+      const containerTop = helpContent.getBoundingClientRect().top;
+      let activeId = headings[0].id;
+      for (const heading of headings) {
+        if (heading.getBoundingClientRect().top - containerTop <= 36) {
+          activeId = heading.id;
+        } else {
+          break;
+        }
+      }
+      setActiveHelpTopic(activeId);
+    }
+
+    async function openHelpModal() {
+      if (!helpModal || !helpContent || !helpTocList) return;
+      const t = I18N[currentLang] || I18N.ua;
+
+      helpTopicsLoaded = false;
+      helpModal.classList.remove('hidden');
+      helpTocList.innerHTML = '';
+      helpContent.innerHTML = `<p class="help-status">${escapeHtml(t.helpLoading)}</p>`;
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/Instruction.md`, { cache: 'no-store' });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const mdText = await response.text();
+        const { html, topics } = renderInstructionMarkdown(mdText);
+
+        helpContent.innerHTML = html;
+        helpContent.scrollTop = 0;
+        helpTopicsLoaded = true;
+
+        if (topics.length === 0) {
+          const emptyEl = document.createElement('div');
+          emptyEl.className = 'help-toc-empty';
+          emptyEl.textContent = t.helpNoTopics;
+          helpTocList.appendChild(emptyEl);
+        } else {
+          topics.forEach((topic, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'help-toc-item' + (idx === 0 ? ' active' : '');
+            btn.textContent = topic.title;
+            btn.dataset.topicId = topic.id;
+            btn.addEventListener('click', () => {
+              const target = document.getElementById(topic.id);
+              if (target) {
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                setActiveHelpTopic(topic.id);
+              }
+            });
+            helpTocList.appendChild(btn);
+          });
+        }
+      } catch (err) {
+        console.error('Помилка завантаження Instruction.md:', err);
+        helpContent.innerHTML = `<p class="help-status help-status-error">${escapeHtml(t.helpLoadError)}</p>`;
+      }
+    }
+
+    function closeHelpModal() {
+      if (helpModal) {
+        helpModal.classList.add('hidden');
+      }
+    }
+
+    if (authHelpBtn) {
+      authHelpBtn.addEventListener('click', openHelpModal);
+    }
+
+    if (topHelpBtn) {
+      topHelpBtn.addEventListener('click', openHelpModal);
+    }
+
+    if (helpCloseBtn) {
+      helpCloseBtn.addEventListener('click', closeHelpModal);
+    }
+
+    if (helpModal) {
+      helpModal.addEventListener('click', (e) => {
+        if (e.target === helpModal) {
+          closeHelpModal();
+        }
+      });
+    }
+
+    if (helpContent) {
+      helpContent.addEventListener('scroll', updateActiveHelpTopicOnScroll);
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && helpModal && !helpModal.classList.contains('hidden')) {
+        closeHelpModal();
+      }
+    });
+  </script>
+
+</body>
+</html>
