@@ -1,5 +1,9 @@
 .venv/
+__pycache__/
+*.pyc
 token.env
 .env
+DBase.db
+.torch_cache/
 dump.sql
 import_dump.py

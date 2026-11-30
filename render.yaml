@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: remano4
+    runtime: python
+    plan: free
+    buildCommand: |
+      pip install --no-cache-dir -r requirements.txt
+      TORCH_HOME=./.torch_cache python -c "from facenet_pytorch import MTCNN, InceptionResnetV1; MTCNN(); InceptionResnetV1(pretrained='vggface2')"
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 120 --preload
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: TORCH_HOME
+        value: /opt/render/project/src/.torch_cache
+      - key: TZ
+        value: Europe/Kyiv
+      - key: cos
+        value: "0.45"
+      - key: ALLOWED_ORIGINS
+        value: "*"
+      - key: DBaseLink
+        sync: false
+      - key: DBaseToken
+        sync: false

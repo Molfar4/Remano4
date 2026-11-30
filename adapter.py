@@ -1,8 +1,18 @@
-from datetime import date
-import werkzeug.security
 import datetime
 import json
+import os
 import re
+from zoneinfo import ZoneInfo
+import werkzeug.security
+
+APP_TIMEZONE = ZoneInfo(os.getenv("TZ", "Europe/Kyiv"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def get_app_now() -> datetime.datetime:
+    """Return current naive datetime in the configured application timezone."""
+    return datetime.datetime.now(APP_TIMEZONE).replace(tzinfo=None)
+
 
 def ShiftNameToShiftCode(text):
     match = re.fullmatch(r'(\d{1,2})-([А-ЯҐЄІЇ])([12])?', text.strip())
@@ -16,8 +26,9 @@ def ShiftNameToShiftCode(text):
     base = 10 if grade in (10, 11) else grade
     digit = '1' if grade in (10, 11) else str(grade)
 
-    coef = 1 if date.today().month <= 5 else 0
-    admission_year = date.today().year - grade + base - coef
+    today = get_app_now().date()
+    coef = 1 if today.month <= 5 else 0
+    admission_year = today.year - grade + base - coef
 
     return f"{admission_year}{letter}{digit}{group}"
 
@@ -29,8 +40,9 @@ def ShiftCodeToShiftName(text):
     group = text[-1]
 
     base = 10 if digit == '1' else int(digit)
-    coef = 1 if date.today().month <= 5 else 0
-    grade = base + (date.today().year - admission_year) - coef
+    today = get_app_now().date()
+    coef = 1 if today.month <= 5 else 0
+    grade = base + (today.year - admission_year) - coef
 
     suffix = '' if group == '0' else group
     return f"{grade}-{letter}{suffix}"
@@ -40,8 +52,9 @@ def GeneratePasswordHash(password):
     
 def get_current_shift_window(now_dt=None):
     if now_dt is None:
-        now_dt = datetime.datetime.now()
-    with open("schedules.json", "r", encoding="utf-8") as f:
+        now_dt = get_app_now()
+    schedules_path = os.path.join(BASE_DIR, "schedules.json")
+    with open(schedules_path, "r", encoding="utf-8") as f:
             schedules = json.load(f)
     now_time = now_dt.time()
     today_date = now_dt.date()

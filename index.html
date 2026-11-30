@@ -790,7 +790,7 @@
         </div>
         <div class="input-group">
           <label for="auth-section" id="auth-label-section">Назва классу</label>
-          <input type="text" id="auth-section" class="auth-input" placeholder="Введіть зміну (наприклад, 11-А Друга)" required>
+          <input type="text" id="auth-section" class="auth-input" placeholder="Введіть клас (наприклад, 11-А Друга)" required>
         </div>
         <div class="input-group">
           <label for="auth-password" id="auth-label-password">Пароль</label>
@@ -844,7 +844,7 @@
     <header class="top-bar">
       <div class="info-group-left">
         <input type="text" class="info-field" readonly value="" id="info-1" placeholder="Ім'я">
-        <input type="text" class="info-field" readonly value="" id="info-2" placeholder="Зміна">
+        <input type="text" class="info-field" readonly value="" id="info-2" placeholder="Клас">
       </div>
 
       <div class="top-right-buttons">
@@ -879,7 +879,8 @@
   <script>
     const API_BASE_URL = window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')
       ? window.location.origin
-      : 'http://localhost:5000';
+      : 'https://remano4.onrender.com';
+    fetch(`${API_BASE_URL}/health`, { method: 'GET', mode: 'cors' }).catch(() => {});
 
     const I18N = {
       ua: {
@@ -888,7 +889,7 @@
         themeLight: "☀️ Сітла",
         regBtn: "Зареєструвати учня",
         infoName: "Ім'я",
-        infoSection: "Зміна",
+        infoSection: "Клас",
         connectCam: "підключити камеру",
         camReady: "Будь ласка, посміхніться",
         camConnectPrompt: "Підключіть камеру і посміхніться",
@@ -913,7 +914,7 @@
         regEnterNameErr: "Будь ласка, введіть ім'я учня",
         regProcessing: "Обробка FaceNet и збереження в базу...",
         regSaved: "успішно збережений",
-        regSuccess: "заоеєстрований!",
+        regSuccess: "зареєстрований!",
         regError: "Помилка реєстрації",
         regPoseLeft: "Ракурс 1/5: Поверніть голову трохи вліво",
         regPoseRight: "Ракурс 2/5: Поверніть голову трохи вправо",
@@ -1470,7 +1471,7 @@
           if (isAlreadyMarked) {
             setSiteState('processing'); 
             if (instructionLabel) {
-              instructionLabel.textContent = `${welcomeName} вже відмічався в цю зміну`;
+              instructionLabel.textContent = `${welcomeName} вже відмічався сьогодні`;
             }
           } else {
             setSiteState('success'); 
@@ -1849,7 +1850,7 @@
       helpContent.innerHTML = `<p class="help-status">${escapeHtml(t.helpLoading)}</p>`;
 
       try {
-        const response = await fetch(`${API_BASE_URL}/Instruction.md`, { cache: 'no-store' });
+        const response = await fetch('./Instruction.md', { cache: 'no-store' });
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }

@@ -5,35 +5,50 @@ import json
 import os
 import io
 import base64
-import datetime
 import torch
 import numpy as np
 from PIL import Image
 from dotenv import load_dotenv
 
-from adapter import get_current_shift_window, ShiftNameToShiftCode
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_TORCH_CACHE = os.path.join(BASE_DIR, ".torch_cache")
+if not os.getenv("TORCH_HOME") and os.path.isdir(DEFAULT_TORCH_CACHE):
+    os.environ["TORCH_HOME"] = DEFAULT_TORCH_CACHE
+
+from adapter import get_app_now, get_current_shift_window, ShiftNameToShiftCode
 from facenet_pytorch import MTCNN, InceptionResnetV1
 
 load_dotenv()
 
+torch.set_num_threads(1)
 mtcnn = MTCNN(image_size=160, margin=0, keep_all=False, select_largest=True)
 model = InceptionResnetV1(pretrained='vggface2').eval()
 Cosine_threshold = float(os.getenv("cos", "0.45"))
+MAX_IMAGE_SIDE = int(os.getenv("MAX_IMAGE_SIDE", "640"))
 
-app = Flask(__name__, static_folder='.', static_url_path='')
+app = Flask(__name__)
 DBASE_LINK = os.getenv("DBaseLink")
 DBASE_TOKEN = os.getenv("DBaseToken")
+ALLOWED_ORIGINS_RAW = os.getenv("ALLOWED_ORIGINS", "*").strip()
+ALLOWED_ORIGINS = (
+    ["*"]
+    if ALLOWED_ORIGINS_RAW == "*"
+    else [origin.strip().rstrip("/") for origin in ALLOWED_ORIGINS_RAW.split(",") if origin.strip()]
+)
+
 
 def get_db_client():
     if not DBASE_LINK:
         raise RuntimeError("DBaseLink is not set in environment")
     return create_client_sync(url=DBASE_LINK, auth_token=DBASE_TOKEN)
 
+
 def create_response(success, message, data=None, status=200):
     return jsonify({
         "success": success,
         "message": message,
-        "data": data }), status
+        "data": data}), status
+
 
 def decode_base64_image(image_data):
     try:
@@ -43,10 +58,13 @@ def decode_base64_image(image_data):
             image_data = image_data.split(',', 1)[1]
         image_bytes = base64.b64decode(image_data)
         image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+        if max(image.size) > MAX_IMAGE_SIDE:
+            image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
         return image
     except Exception as e:
         print(f"Error decoding base64 image: {e}")
         return None
+
 
 def compute_image_embedding(pil_image):
     try:
@@ -63,16 +81,41 @@ def compute_image_embedding(pil_image):
         print(f"Error computing face embedding: {e}")
         return None
 
+
+@app.before_request
+def handle_preflight():
+    if request.method == 'OPTIONS':
+        return ('', 204)
+
+
 @app.after_request
 def add_cors_headers(response):
-    response.headers['Access-Control-Allow-Origin'] = '*'
+    if ALLOWED_ORIGINS == ["*"]:
+        response.headers['Access-Control-Allow-Origin'] = '*'
+    else:
+        origin = (request.headers.get('Origin') or '').rstrip('/')
+        if origin in ALLOWED_ORIGINS:
+            response.headers['Access-Control-Allow-Origin'] = origin
+            response.headers['Vary'] = 'Origin'
     response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
     response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
     return response
 
+
+@app.route('/health', methods=['GET'])
+@app.route('/api/health', methods=['GET'])
+def health():
+    return jsonify({"status": "ok"}), 200
+
+
 @app.route('/')
 def index():
-    return send_from_directory('.', 'index.html')
+    return send_from_directory(BASE_DIR, 'index.html')
+
+
+@app.route('/Instruction.md')
+def instruction():
+    return send_from_directory(BASE_DIR, 'Instruction.md')
 
 @app.route('/login', methods=['POST'])
 @app.route('/api/login', methods=['POST'])
@@ -82,20 +125,23 @@ def login():
     section = data.get('section', '').strip()
     password = data.get('password', '').strip()
     if not name or not password or not section:
-        return create_response(False, "Будь ласка, заповніть ім'я, зміну та пароль", status=400)
+        return create_response(False, "Будь ласка, заповніть ім'я, клас та пароль", status=400)
     
     with get_db_client() as client:
         res = client.execute("SELECT * FROM managers WHERE name = ?", (name,))
         manager = res.rows[0] if res.rows else None
         if not manager:
-            return create_response(False, "Менеджер не знайдений", status=404)
+            return create_response(False, "Вчитель не знайдений", status=404)
         
         manager_dict = dict(zip(res.columns, manager.astuple()))
         key_hash = manager_dict.get('key_hesh') or manager_dict.get('key_hash')
         if not key_hash or not check_password_hash(key_hash, password):
             return create_response(False, "Невірний пароль", status=401)
         
-        shift_code = ShiftNameToShiftCode(section)
+        try:
+            shift_code = ShiftNameToShiftCode(section)
+        except ValueError as e:
+            return create_response(False, str(e), status=400)
         shift_res = client.execute("SELECT * FROM shifts WHERE shift_code = ?", (shift_code,))
         shift = shift_res.rows[0] if shift_res.rows else None
         if not shift:
@@ -107,7 +153,7 @@ def login():
         )
         access = access_res.rows[0] if access_res.rows else None
         if not access:
-            return create_response(False, "У менеджера немає доступу до даної зміни", status=403)
+            return create_response(False, "У вчителя немає доступу до даного класу", status=403)
         
         return create_response(True, "Успішний вхід", {
             "name": manager['name'],
@@ -128,12 +174,15 @@ def register_user():
     if not user_name:
         return create_response(False, "Укажіть ім'я нового користувача", status=400)
     if not shift:
-        return create_response(False, "Не вказано активну зміну", status=400)
+        return create_response(False, "Не вказано клас", status=400)
     if not isinstance(images, list) or len(images) < 5:
         return create_response(False, "Потрібно 5 фото з різних ракурсів", status=400)
     
     with get_db_client() as client:
-        db_shift_code = ShiftNameToShiftCode(shift)
+        try:
+            db_shift_code = ShiftNameToShiftCode(shift)
+        except ValueError as e:
+            return create_response(False, str(e), status=400)
         shift_res = client.execute("SELECT * FROM shifts WHERE shift_code = ?", (db_shift_code,))
         shift_row = shift_res.rows[0] if shift_res.rows else None
         if not shift_row:
@@ -176,7 +225,7 @@ def register_user():
                 if dist <= Cosine_threshold:
                     return create_response(
                         False,
-                        f"Користувач з таким обличчям вже зареєстрований в цій смені ('{eu['user_name']}')",
+                        f"Користувач з таким обличчям вже зареєстрований в цьому класі ('{eu['user_name']}')",
                         status=409
                     )
             except Exception as e:
@@ -205,14 +254,17 @@ def attendance():
     manager_id = data.get('manager_id')
     
     if not shift or not image:
-        return create_response(False, "Не передані дані зображення або зміни", status=400)
+        return create_response(False, "Не передані дані зображення або класу", status=400)
     
     with get_db_client() as client:
-        db_shift_code = ShiftNameToShiftCode(shift)
+        try:
+            db_shift_code = ShiftNameToShiftCode(shift)
+        except ValueError as e:
+            return create_response(False, str(e), status=400)
         shift_res = client.execute("SELECT * FROM shifts WHERE shift_code = ?", (db_shift_code,))
         shift_row = shift_res.rows[0] if shift_res.rows else None
         if not shift_row:
-            return create_response(False, f"Зміна не знайдена в базі", status=404)
+            return create_response(False, f"Клас не знайдений в базі", status=404)
         shift_id = shift_row['shift_id']
         
         pil_img = decode_base64_image(image)
@@ -249,7 +301,10 @@ def attendance():
                 print(f"Error parsing embedding for user {u['user_id']}: {err}")
         
         if best_user and min_dist <= Cosine_threshold:
-            start_ts, end_ts = get_current_shift_window()
+            shift_window = get_current_shift_window()
+            if not shift_window:
+                return create_response(False, "Зараз не час занять за розкладом", status=400)
+            start_ts, end_ts = shift_window
             att_res = client.execute(
                 "SELECT * FROM attendance WHERE user_id = ? AND shift_id = ? AND timestamp >= ? AND timestamp < ?",
                 (best_user['user_id'], shift_id, start_ts, end_ts)
@@ -257,14 +312,14 @@ def attendance():
             existing_record = att_res.rows[0] if att_res.rows else None
             
             if existing_record:
-                return create_response(True, f"{best_user['user_name']} вже відмічався в цю зміну", {
+                return create_response(True, f"{best_user['user_name']} вже відмічався сьогодні", {
                     "user_id": best_user['user_id'],
                     "user_name": best_user['user_name'],
                     "already_marked": True,
                     "distance": float(min_dist)
                 })
             
-            now_ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            now_ts = get_app_now().strftime('%Y-%m-%d %H:%M:%S')
             try:
                 client.execute(
                     "INSERT INTO attendance (user_id, timestamp, manager_id, shift_id) VALUES (?, ?, ?, ?)",
@@ -292,4 +347,6 @@ def attendance():
             }, status=404)
 
 if __name__ == '__main__':
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    port = int(os.getenv("PORT", "5000"))
+    debug = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+    app.run(host="0.0.0.0", port=port, debug=debug)
