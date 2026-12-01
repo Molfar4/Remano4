@@ -479,7 +479,7 @@
         flex: 1;
       }
       .camera-container {
-        height: 260px;
+        height: min(52vh, 380px);
       }
     }
 
@@ -1030,6 +1030,9 @@
     let isProcessingFrame = false;
     let messageTimer = null;
     let smileConsecutiveFrames = 0;
+    let smileStartTime = 0;
+    let prevFaceState = null;
+    let processLoopActive = false;
 
     let currentManagerId = null;
 
@@ -1037,6 +1040,9 @@
     let regCurrentStep = 0; 
     let capturedRegImages = [];
     let activeRegUserName = '';
+    let regBaselineBrowHeight = null;
+    let regStepCooldownUntil = 0;
+    let regBrowConsecutiveFrames = 0;
     let helpTopicsLoaded = false;
 
     function getRegStepPrompt(step) {
@@ -1190,6 +1196,140 @@
       faceMesh.onResults(onResults);
     }
 
+    function computeFaceMetrics(landmarks, frameW, frameH, now) {
+      const minFrameDim = Math.min(frameW, frameH) || 480;
+      const toPx = (lm) => ({ x: lm.x * frameW, y: lm.y * frameH });
+
+      const leftCorner = landmarks[61];
+      const rightCorner = landmarks[291];
+      const topLip = landmarks[13];
+      const bottomLip = landmarks[14];
+      const leftEye = landmarks[33];
+      const leftEyeInner = landmarks[133];
+      const rightEye = landmarks[263];
+      const rightEyeInner = landmarks[362];
+      const nose = landmarks[1];
+
+      const leftEyePx = toPx(leftEye);
+      const rightEyePx = toPx(rightEye);
+      const leftEyeInnerPx = toPx(leftEyeInner || leftEye);
+      const rightEyeInnerPx = toPx(rightEyeInner || rightEye);
+      const nosePx = toPx(nose);
+
+      const eyeVecX = rightEyePx.x - leftEyePx.x;
+      const eyeVecY = rightEyePx.y - leftEyePx.y;
+      const eyeWidthPx = Math.hypot(eyeVecX, eyeVecY) || 1;
+
+      const ux = eyeVecX / eyeWidthPx;
+      const uy = eyeVecY / eyeWidthPx;
+      const upX = uy;
+      const upY = -ux;
+      const projUp = (pt, origin) => ((pt.x - origin.x) * upX + (pt.y - origin.y) * upY) / eyeWidthPx;
+
+      const hasEyes = Boolean(
+        leftEye && rightEye &&
+        (eyeWidthPx / minFrameDim) > 0.045 &&
+        leftEye.x > 0.01 && leftEye.x < 0.99 &&
+        rightEye.x > 0.01 && rightEye.x < 0.99 &&
+        leftEye.y > 0.01 && leftEye.y < 0.99 &&
+        rightEye.y > 0.01 && rightEye.y < 0.99
+      );
+
+      const rollRatio = Math.abs(eyeVecY) / eyeWidthPx;
+      const isRollStraight = rollRatio < 0.14;
+
+      const distNoseLeftPx = Math.hypot(nosePx.x - leftEyePx.x, nosePx.y - leftEyePx.y);
+      const distNoseRightPx = Math.hypot(nosePx.x - rightEyePx.x, nosePx.y - rightEyePx.y);
+      const yawImbalance = (distNoseLeftPx - distNoseRightPx) / eyeWidthPx;
+      const isYawStraight = Math.abs(yawImbalance) < 0.18;
+
+      const eyeMidPx = {
+        x: (leftEyePx.x + rightEyePx.x) / 2,
+        y: (leftEyePx.y + rightEyePx.y) / 2
+      };
+      const noseDropRatio = -projUp(nosePx, eyeMidPx);
+      const isPitchStraight = noseDropRatio > 0.16 && noseDropRatio < 0.62;
+
+      const isHeadStraight = isRollStraight && isYawStraight && isPitchStraight;
+      const isCentered = (nose.x > 0.20 && nose.x < 0.80) && (nose.y > 0.20 && nose.y < 0.80);
+
+      let isHeadStable = true;
+      if (prevFaceState && (now - prevFaceState.time) < 500) {
+        const dtSec = Math.max((now - prevFaceState.time) / 1000, 0.016);
+        const noseMoveRatio = Math.hypot(nosePx.x - prevFaceState.noseX, nosePx.y - prevFaceState.noseY) / eyeWidthPx;
+        const yawDelta = Math.abs(yawImbalance - prevFaceState.yawImbalance);
+        const rollDelta = Math.abs(rollRatio - prevFaceState.rollRatio);
+        const scaleDelta = Math.abs(eyeWidthPx - prevFaceState.eyeWidthPx) / eyeWidthPx;
+
+        isHeadStable = (
+          (noseMoveRatio / dtSec) < 0.85 &&
+          (yawDelta / dtSec) < 0.90 &&
+          (rollDelta / dtSec) < 0.70 &&
+          scaleDelta < 0.08
+        );
+      }
+      prevFaceState = {
+        noseX: nosePx.x,
+        noseY: nosePx.y,
+        yawImbalance,
+        rollRatio,
+        eyeWidthPx,
+        time: now
+      };
+
+      const leftEyeCenterPx = {
+        x: (leftEyePx.x + leftEyeInnerPx.x) / 2,
+        y: (leftEyePx.y + leftEyeInnerPx.y) / 2
+      };
+      const rightEyeCenterPx = {
+        x: (rightEyePx.x + rightEyeInnerPx.x) / 2,
+        y: (rightEyePx.y + rightEyeInnerPx.y) / 2
+      };
+      const leftBrowPts = [landmarks[70], landmarks[63], landmarks[105], landmarks[66]].filter(Boolean).map(toPx);
+      const rightBrowPts = [landmarks[300], landmarks[293], landmarks[334], landmarks[296]].filter(Boolean).map(toPx);
+      const avgProjUp = (pts, origin) => pts.reduce((sum, p) => sum + projUp(p, origin), 0) / (pts.length || 1);
+      const avgBrowHeight = (avgProjUp(leftBrowPts, leftEyeCenterPx) + avgProjUp(rightBrowPts, rightEyeCenterPx)) / 2;
+
+      const leftCornerPx = toPx(leftCorner);
+      const rightCornerPx = toPx(rightCorner);
+      const topLipPx = toPx(topLip);
+      const bottomLipPx = toPx(bottomLip);
+
+      const mouthWidthPx = Math.hypot(rightCornerPx.x - leftCornerPx.x, rightCornerPx.y - leftCornerPx.y);
+      const mouthRatio = mouthWidthPx / eyeWidthPx;
+      const mouthOpenPx = Math.hypot(bottomLipPx.x - topLipPx.x, bottomLipPx.y - topLipPx.y);
+      const mouthOpenAspect = mouthWidthPx > 1 ? (mouthOpenPx / mouthWidthPx) : 1;
+
+      const lipCenterPx = {
+        x: (topLipPx.x + bottomLipPx.x) / 2,
+        y: (topLipPx.y + bottomLipPx.y) / 2
+      };
+      const cornerAvgPx = {
+        x: (leftCornerPx.x + rightCornerPx.x) / 2,
+        y: (leftCornerPx.y + rightCornerPx.y) / 2
+      };
+      const cornerRise = projUp(cornerAvgPx, lipCenterPx);
+      const cornerRiseFromTopLip = projUp(cornerAvgPx, topLipPx);
+
+      const isSmiling = (
+        (mouthRatio > 0.58) &&
+        (cornerRise > 0.022) &&
+        (cornerRiseFromTopLip > -0.035) &&
+        (mouthOpenAspect < 0.50)
+      );
+
+      return {
+        hasEyes,
+        isCentered,
+        isHeadStraight,
+        isPitchStraight,
+        isHeadStable,
+        yawImbalance,
+        isSmiling,
+        avgBrowHeight
+      };
+    }
+
     function onResults(results) {
       if (!isCameraActive) return;
 
@@ -1203,68 +1343,20 @@
       }
 
       const t = I18N[currentLang];
+      const now = performance.now();
 
       if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
-        const landmarks = results.multiFaceLandmarks[0];
-
-        const leftCorner = landmarks[61];
-        const rightCorner = landmarks[291];
-        const topLip = landmarks[13];
-        const bottomLip = landmarks[14];
-        const leftEye = landmarks[33];
-        const rightEye = landmarks[263];
-        const nose = landmarks[1];
-        const leftEyebrow = landmarks[70];
-        const rightEyebrow = landmarks[300];
-
-        const eyeWidth = Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y) || 0.001;
-        const mouthWidth = Math.hypot(rightCorner.x - leftCorner.x, rightCorner.y - leftCorner.y);
-        const mouthRatio = mouthWidth / eyeWidth;
-
-        const lipCenterY = (topLip.y + bottomLip.y) / 2;
-        const cornerAvgY = (leftCorner.y + rightCorner.y) / 2;
-        const cornerRise = (lipCenterY - cornerAvgY) / eyeWidth;
-
-        const hasEyes = Boolean(
-          leftEye && rightEye && 
-          eyeWidth > 0.04 &&
-          leftEye.x > 0.01 && leftEye.x < 0.99 &&
-          rightEye.x > 0.01 && rightEye.x < 0.99
-        );
-
-        const eyeYDiff = Math.abs(rightEye.y - leftEye.y);
-        const rollRatio = eyeYDiff / eyeWidth;
-        const isRollStraight = rollRatio < 0.15;
-
-        const distNoseLeft = Math.hypot(nose.x - leftEye.x, nose.y - leftEye.y);
-        const distNoseRight = Math.hypot(nose.x - rightEye.x, nose.y - rightEye.y);
-        const yawImbalance = (distNoseLeft - distNoseRight) / eyeWidth;
-        const isYawStraight = Math.abs(yawImbalance) < 0.20;
-
-        const isHeadStraight = isRollStraight && isYawStraight;
-
-        const isCentered = (nose.x > 0.20 && nose.x < 0.80) && (nose.y > 0.20 && nose.y < 0.80);
-
-        const leftBrowDist = Math.hypot(leftEyebrow.x - leftEye.x, leftEyebrow.y - leftEye.y) / eyeWidth;
-        const rightBrowDist = Math.hypot(rightEyebrow.x - rightEye.x, rightEyebrow.y - rightEye.y) / eyeWidth;
-        const avgBrowDist = (leftBrowDist + rightBrowDist) / 2;
-
-        const isSmiling = (mouthRatio > 0.58) && (cornerRise > 0.025);
+        const frameW = currentFrameCanvas.width || webcamVideo.videoWidth || 640;
+        const frameH = currentFrameCanvas.height || webcamVideo.videoHeight || 480;
+        const metrics = computeFaceMetrics(results.multiFaceLandmarks[0], frameW, frameH, now);
 
         if (isRegistering) {
           setCameraBorderState('valid');
-          handleInstantRegistrationPose({
-            hasEyes,
-            isCentered,
-            isHeadStraight,
-            yawImbalance,
-            isSmiling,
-            avgBrowDist
-          });
+          handleInstantRegistrationPose(metrics, now);
           return;
         }
 
-        const isFaceValid = hasEyes && isHeadStraight && isCentered;
+        const isFaceValid = metrics.hasEyes && metrics.isHeadStraight && metrics.isCentered;
 
         if (!isPending && !isCooldown) {
           if (isFaceValid) {
@@ -1280,14 +1372,19 @@
           }
         }
 
-        if (isSmiling && isFaceValid) {
+        if (!isPending && !isCooldown && metrics.isSmiling && isFaceValid && metrics.isHeadStable) {
+          if (smileConsecutiveFrames === 0) {
+            smileStartTime = now;
+          }
           smileConsecutiveFrames++;
         } else {
           smileConsecutiveFrames = 0;
+          smileStartTime = 0;
         }
 
-        if (smileConsecutiveFrames >= 2 && !isPending && !isCooldown) {
+        if (smileConsecutiveFrames >= 3 && (now - smileStartTime) >= 220 && !isPending && !isCooldown) {
           smileConsecutiveFrames = 0;
+          smileStartTime = 0;
           setCameraBorderState('normal');
           const frameBase64 = currentFrameCanvas.toDataURL('image/jpeg', 0.90);
           handleSmileDetected(frameBase64);
@@ -1295,6 +1392,8 @@
 
       } else {
         smileConsecutiveFrames = 0;
+        smileStartTime = 0;
+        prevFaceState = null;
         if (!isPending && !isCooldown && !isRegistering) {
           setCameraBorderState('normal');
           if (instructionLabel) {
@@ -1305,14 +1404,17 @@
     }
 
     async function processFrameLoop() {
-      if (!isCameraActive) return;
+      if (!isCameraActive) {
+        processLoopActive = false;
+        return;
+      }
 
-      if (webcamVideo.readyState >= 2 && faceMesh && !isProcessingFrame) {
+      if (webcamVideo.readyState >= 2 && webcamVideo.videoWidth > 0 && webcamVideo.videoHeight > 0 && faceMesh && !isProcessingFrame) {
         isProcessingFrame = true;
 
         if (currentFrameCanvas.width !== webcamVideo.videoWidth || currentFrameCanvas.height !== webcamVideo.videoHeight) {
-          currentFrameCanvas.width = webcamVideo.videoWidth || 640;
-          currentFrameCanvas.height = webcamVideo.videoHeight || 480;
+          currentFrameCanvas.width = webcamVideo.videoWidth;
+          currentFrameCanvas.height = webcamVideo.videoHeight;
         }
 
         currentFrameCtx.drawImage(webcamVideo, 0, 0, currentFrameCanvas.width, currentFrameCanvas.height);
@@ -1327,11 +1429,14 @@
 
       if (isCameraActive) {
         requestAnimationFrame(processFrameLoop);
+      } else {
+        processLoopActive = false;
       }
     }
 
-    function handleInstantRegistrationPose(metrics) {
+    function handleInstantRegistrationPose(metrics, now = performance.now()) {
       if (!isRegistering || regCurrentStep >= 5) return;
+      if (now < regStepCooldownUntil) return;
 
       let isPoseSatisfied = false;
 
@@ -1343,21 +1448,40 @@
           isPoseSatisfied = metrics.hasEyes && metrics.isCentered && (metrics.yawImbalance < -0.14);
           break;
         case 2: 
-          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && metrics.isSmiling;
+          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && metrics.isPitchStraight && metrics.isHeadStable && metrics.isSmiling;
           break;
         case 3: 
-          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && metrics.isHeadStraight;
+          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && metrics.isHeadStraight && metrics.isHeadStable;
           break;
-        case 4: 
-          isPoseSatisfied = metrics.hasEyes && metrics.isCentered && (metrics.avgBrowDist > 0.28);
+        case 4: {
+          if (metrics.isHeadStraight && metrics.isHeadStable && (regBaselineBrowHeight === null || metrics.avgBrowHeight < regBaselineBrowHeight)) {
+            regBaselineBrowHeight = metrics.avgBrowHeight;
+          }
+          const baseline = regBaselineBrowHeight ?? 0.22;
+          const browLift = metrics.avgBrowHeight - baseline;
+          const isBrowRaised = (browLift > 0.026) || (metrics.avgBrowHeight > Math.max(0.29, baseline + 0.012));
+
+          if (metrics.hasEyes && metrics.isCentered && metrics.isPitchStraight && isBrowRaised) {
+            regBrowConsecutiveFrames++;
+          } else {
+            regBrowConsecutiveFrames = 0;
+          }
+          isPoseSatisfied = regBrowConsecutiveFrames >= 2;
           break;
+        }
       }
 
       if (isPoseSatisfied) {
         const snapshot = currentFrameCanvas.toDataURL('image/jpeg', 0.90);
         capturedRegImages.push(snapshot);
 
+        if (regCurrentStep === 3) {
+          regBaselineBrowHeight = metrics.avgBrowHeight;
+          regBrowConsecutiveFrames = 0;
+        }
+
         regCurrentStep++;
+        regStepCooldownUntil = now + 350;
 
         if (regCurrentStep < 5) {
           if (instructionLabel) {
@@ -1526,7 +1650,11 @@
           initFaceMesh();
 
           const stream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 640 }, height: { ideal: 480 } }
+            video: {
+              facingMode: 'user',
+              width: { ideal: 640 },
+              height: { ideal: 480 }
+            }
           });
           webcamVideo.srcObject = stream;
           webcamVideo.style.display = 'block';
@@ -1534,6 +1662,9 @@
           connectBtn.style.display = 'none';
 
           isCameraActive = true;
+          prevFaceState = null;
+          smileConsecutiveFrames = 0;
+          smileStartTime = 0;
           setSiteState('normal');
 
           const t = I18N[currentLang];
@@ -1541,14 +1672,18 @@
             instructionLabel.textContent = t.camReady;
           }
 
-          webcamVideo.onloadedmetadata = () => {
+          const startFrameLoop = () => {
             webcamVideo.play();
-            requestAnimationFrame(processFrameLoop);
+            if (!processLoopActive) {
+              processLoopActive = true;
+              requestAnimationFrame(processFrameLoop);
+            }
           };
 
+          webcamVideo.onloadedmetadata = startFrameLoop;
+
           if (webcamVideo.readyState >= 2) {
-            webcamVideo.play();
-            requestAnimationFrame(processFrameLoop);
+            startFrameLoop();
           }
 
         } catch (err) {
@@ -1594,6 +1729,9 @@
         activeRegUserName = userName;
         capturedRegImages = [];
         regCurrentStep = 0;
+        regBaselineBrowHeight = null;
+        regStepCooldownUntil = 0;
+        regBrowConsecutiveFrames = 0;
         isRegistering = true;
 
         regNameModal.classList.add('hidden');
@@ -1609,6 +1747,9 @@
       regCancelBtn.addEventListener('click', () => {
         regNameModal.classList.add('hidden');
         isRegistering = false;
+        regBaselineBrowHeight = null;
+        regStepCooldownUntil = 0;
+        regBrowConsecutiveFrames = 0;
         const t = I18N[currentLang];
         if (instructionLabel) {
           instructionLabel.textContent = t.camReady;

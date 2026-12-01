@@ -1,4 +1,4 @@
-import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -7,13 +7,14 @@ from typing import Optional
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command, CommandStart
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from libsql_client import Client, create_client
 
-from adapter import ShiftCodeToShiftName, get_current_shift_window
-
 load_dotenv()
+
+from adapter import ShiftCodeToShiftName, get_current_shift_window
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SCHEDULES_PATH = os.path.join(BASE_DIR, "schedules.json")
@@ -22,6 +23,14 @@ DBASE_LINK = os.getenv("DBaseLink")
 DBASE_TOKEN = os.getenv("DBaseToken")
 TOKEN = os.getenv("StatistToken")
 TIMEZONE = os.getenv("TZ", "Europe/Kyiv")
+WEBHOOK_BASE_URL = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+WEBHOOK_PATH = "/" + os.getenv("WEBHOOK_PATH", "/webhook").strip().lstrip("/")
+RAW_WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
+WEBHOOK_SECRET = (
+    hashlib.sha256(RAW_WEBHOOK_SECRET.encode("utf-8")).hexdigest()
+    if RAW_WEBHOOK_SECRET
+    else None
+)
 
 logger = logging.getLogger(__name__)
 
@@ -180,66 +189,78 @@ async def health_handler(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok"})
 
 
-async def start_health_server(port: int) -> web.AppRunner:
-    """Start a minimal HTTP server so Render Web Services pass port & health checks."""
-    web_app = web.Application()
-    web_app.router.add_get("/", health_handler)
-    web_app.router.add_get("/health", health_handler)
-    runner = web.AppRunner(web_app)
-    await runner.setup()
-    site = web.TCPSite(runner, host="0.0.0.0", port=port)
-    await site.start()
-    logger.info("Health server listening on 0.0.0.0:%s", port)
-    return runner
-
-
-async def main():
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
-
+def create_app() -> web.Application:
     if not TOKEN:
         raise RuntimeError("StatistToken is not set in environment")
     if not DBASE_LINK:
         raise RuntimeError("DBaseLink is not set in environment")
-
-    async with create_db_client() as client:
-        await client.execute("SELECT 1")
-    logger.info("Database connection check succeeded")
+    if not WEBHOOK_BASE_URL:
+        raise RuntimeError("WEBHOOK_URL or RENDER_EXTERNAL_URL is not set in environment")
 
     bot = Bot(token=TOKEN)
     schedule_data = load_schedule_data()
-
     scheduler = AsyncIOScheduler(timezone=TIMEZONE)
-    for item in schedule_data:
-        time_str = item["check"]
-        hour, minute = map(int, time_str.split(":"))
-        scheduler.add_job(
-            SendStatistickForAllOnTheTime,
-            trigger="cron",
-            hour=hour,
-            minute=minute,
-            args=[time_str, bot],
-            misfire_grace_time=120,
-            coalesce=True,
+    webhook_url = f"{WEBHOOK_BASE_URL}{WEBHOOK_PATH}"
+
+    web_app = web.Application()
+    web_app.router.add_get("/", health_handler)
+    web_app.router.add_get("/health", health_handler)
+
+    async def on_startup(app: web.Application) -> None:
+        async with create_db_client() as client:
+            await client.execute("SELECT 1")
+        logger.info("Database connection check succeeded")
+
+        for item in schedule_data:
+            time_str = item["check"]
+            hour, minute = map(int, time_str.split(":"))
+            scheduler.add_job(
+                SendStatistickForAllOnTheTime,
+                trigger="cron",
+                hour=hour,
+                minute=minute,
+                args=[time_str, bot],
+                misfire_grace_time=120,
+                coalesce=True,
+            )
+        scheduler.start()
+        logger.info("Scheduler started (%s jobs, timezone=%s)", len(schedule_data), TIMEZONE)
+
+        await bot.set_webhook(
+            url=webhook_url,
+            secret_token=WEBHOOK_SECRET,
+            allowed_updates=dp.resolve_used_update_types(),
+            drop_pending_updates=False,
         )
-    scheduler.start()
-    logger.info("Scheduler started (%s jobs, timezone=%s)", len(schedule_data), TIMEZONE)
+        logger.info("Telegram webhook set to %s", webhook_url)
 
-    health_runner: Optional[web.AppRunner] = None
-    port_raw = os.getenv("PORT")
-    if port_raw:
-        health_runner = await start_health_server(int(port_raw))
-
-    try:
-        await dp.start_polling(bot)
-    finally:
+    async def on_shutdown(app: web.Application) -> None:
         if scheduler.running:
             scheduler.shutdown(wait=False)
-        if health_runner is not None:
-            await health_runner.cleanup()
+
+    web_app.on_startup.append(on_startup)
+    web_app.on_shutdown.append(on_shutdown)
+
+    webhook_requests_handler = SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot,
+        secret_token=WEBHOOK_SECRET,
+    )
+    webhook_requests_handler.register(web_app, path=WEBHOOK_PATH)
+    setup_application(web_app, dp, bot=bot)
+    return web_app
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    port = int(os.getenv("PORT", "8080"))
+    web_app = create_app()
+    logger.info("Starting webhook server on 0.0.0.0:%s (path=%s)", port, WEBHOOK_PATH)
+    web.run_app(web_app, host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
