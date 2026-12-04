@@ -1030,6 +1030,7 @@
     let isProcessingFrame = false;
     let messageTimer = null;
     let smileConsecutiveFrames = 0;
+    let smileMissFrames = 0;
     let smileStartTime = 0;
     let prevFaceState = null;
     let processLoopActive = false;
@@ -1236,36 +1237,36 @@
       );
 
       const rollRatio = Math.abs(eyeVecY) / eyeWidthPx;
-      const isRollStraight = rollRatio < 0.14;
+      const isRollStraight = rollRatio < 0.18;
 
       const distNoseLeftPx = Math.hypot(nosePx.x - leftEyePx.x, nosePx.y - leftEyePx.y);
       const distNoseRightPx = Math.hypot(nosePx.x - rightEyePx.x, nosePx.y - rightEyePx.y);
       const yawImbalance = (distNoseLeftPx - distNoseRightPx) / eyeWidthPx;
-      const isYawStraight = Math.abs(yawImbalance) < 0.18;
+      const isYawStraight = Math.abs(yawImbalance) < 0.24;
 
       const eyeMidPx = {
         x: (leftEyePx.x + rightEyePx.x) / 2,
         y: (leftEyePx.y + rightEyePx.y) / 2
       };
       const noseDropRatio = -projUp(nosePx, eyeMidPx);
-      const isPitchStraight = noseDropRatio > 0.16 && noseDropRatio < 0.62;
+      const isPitchStraight = noseDropRatio > 0.12 && noseDropRatio < 0.68;
 
       const isHeadStraight = isRollStraight && isYawStraight && isPitchStraight;
       const isCentered = (nose.x > 0.20 && nose.x < 0.80) && (nose.y > 0.20 && nose.y < 0.80);
 
       let isHeadStable = true;
       if (prevFaceState && (now - prevFaceState.time) < 500) {
-        const dtSec = Math.max((now - prevFaceState.time) / 1000, 0.016);
+        const stableDtSec = Math.max((now - prevFaceState.time) / 1000, 0.05);
         const noseMoveRatio = Math.hypot(nosePx.x - prevFaceState.noseX, nosePx.y - prevFaceState.noseY) / eyeWidthPx;
         const yawDelta = Math.abs(yawImbalance - prevFaceState.yawImbalance);
         const rollDelta = Math.abs(rollRatio - prevFaceState.rollRatio);
         const scaleDelta = Math.abs(eyeWidthPx - prevFaceState.eyeWidthPx) / eyeWidthPx;
 
         isHeadStable = (
-          (noseMoveRatio / dtSec) < 0.85 &&
-          (yawDelta / dtSec) < 0.90 &&
-          (rollDelta / dtSec) < 0.70 &&
-          scaleDelta < 0.08
+          (noseMoveRatio / stableDtSec) < 1.15 &&
+          (yawDelta / stableDtSec) < 1.20 &&
+          (rollDelta / stableDtSec) < 0.95 &&
+          scaleDelta < 0.10
         );
       }
       prevFaceState = {
@@ -1311,11 +1312,24 @@
       const cornerRise = projUp(cornerAvgPx, lipCenterPx);
       const cornerRiseFromTopLip = projUp(cornerAvgPx, topLipPx);
 
-      const isSmiling = (
-        (mouthRatio > 0.58) &&
-        (cornerRise > 0.022) &&
-        (cornerRiseFromTopLip > -0.035) &&
-        (mouthOpenAspect < 0.50)
+      const isStandardSmile = (
+        (mouthRatio > 0.555) &&
+        (cornerRise > 0.017) &&
+        (cornerRiseFromTopLip > -0.04) &&
+        (mouthOpenAspect < 0.48)
+      );
+      const isWideSmile = (
+        (mouthRatio > 0.60) &&
+        (cornerRise > 0.011) &&
+        (cornerRiseFromTopLip > -0.045) &&
+        (mouthOpenAspect < 0.52)
+      );
+      const isSmiling = isStandardSmile || isWideSmile;
+      const isSmileSustained = isSmiling || (
+        (mouthRatio > 0.535) &&
+        (cornerRise > 0.012) &&
+        (cornerRiseFromTopLip > -0.048) &&
+        (mouthOpenAspect < 0.52)
       );
 
       return {
@@ -1326,6 +1340,7 @@
         isHeadStable,
         yawImbalance,
         isSmiling,
+        isSmileSustained,
         avgBrowHeight
       };
     }
@@ -1372,18 +1387,25 @@
           }
         }
 
-        if (!isPending && !isCooldown && metrics.isSmiling && isFaceValid && metrics.isHeadStable) {
+        const smileActive = smileConsecutiveFrames > 0 ? metrics.isSmileSustained : metrics.isSmiling;
+
+        if (!isPending && !isCooldown && smileActive && isFaceValid && metrics.isHeadStable) {
           if (smileConsecutiveFrames === 0) {
             smileStartTime = now;
           }
           smileConsecutiveFrames++;
+          smileMissFrames = 0;
+        } else if (!isPending && !isCooldown && smileConsecutiveFrames > 0 && isFaceValid && smileMissFrames < 1) {
+          smileMissFrames++;
         } else {
           smileConsecutiveFrames = 0;
+          smileMissFrames = 0;
           smileStartTime = 0;
         }
 
         if (smileConsecutiveFrames >= 3 && (now - smileStartTime) >= 220 && !isPending && !isCooldown) {
           smileConsecutiveFrames = 0;
+          smileMissFrames = 0;
           smileStartTime = 0;
           setCameraBorderState('normal');
           const frameBase64 = currentFrameCanvas.toDataURL('image/jpeg', 0.90);
@@ -1392,6 +1414,7 @@
 
       } else {
         smileConsecutiveFrames = 0;
+        smileMissFrames = 0;
         smileStartTime = 0;
         prevFaceState = null;
         if (!isPending && !isCooldown && !isRegistering) {
@@ -1495,6 +1518,10 @@
 
     async function finishRegistrationCapture() {
       isRegistering = false;
+      isPending = true;
+      smileConsecutiveFrames = 0;
+      smileMissFrames = 0;
+      smileStartTime = 0;
       setSiteState('processing'); 
       const t = I18N[currentLang];
 
@@ -1517,6 +1544,8 @@
         });
 
         const data = await response.json();
+        isPending = false;
+        isCooldown = true;
 
         if (data.success) {
           setSiteState('success'); 
@@ -1533,6 +1562,7 @@
         }
 
         setTimeout(() => {
+          isCooldown = false;
           setSiteState('normal');
           if (isCameraActive && instructionLabel && !isPending && !isRegistering) {
             instructionLabel.textContent = t.camReady;
@@ -1541,6 +1571,8 @@
 
       } catch (err) {
         console.error('Помилка реєстрації:', err);
+        isPending = false;
+        isCooldown = true;
         setSiteState('error');
         if (instructionLabel) {
           instructionLabel.textContent = t.regError;
@@ -1548,6 +1580,7 @@
         showTemporaryBottomMessage(err.message || t.regError, 3500);
 
         setTimeout(() => {
+          isCooldown = false;
           setSiteState('normal');
           if (isCameraActive && instructionLabel && !isPending && !isRegistering) {
             instructionLabel.textContent = t.camReady;
@@ -1664,6 +1697,7 @@
           isCameraActive = true;
           prevFaceState = null;
           smileConsecutiveFrames = 0;
+          smileMissFrames = 0;
           smileStartTime = 0;
           setSiteState('normal');
 
